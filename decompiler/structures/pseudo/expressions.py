@@ -56,7 +56,8 @@ class Tag:
 @dataclass(frozen=True)
 class VariableProvenance:
     """
-    Where a Variable came from in the analysed binary: its storage location (source_type + storage).
+    Where a Variable came from in the analysed binary: its storage location (source_type + storage),
+    the instruction and function that define it, and the matched DWARF source name.
 
     Stamped at lift time. This is metadata only: it is NOT part of Variable identity (see __eq__/__hash__) and is NOT rendered in output.
     Frozen, so copies of a variable can share it; use dataclasses.replace to derive a changed one.
@@ -64,6 +65,10 @@ class VariableProvenance:
 
     source_type: Optional[str] = None  # BN Variable.source_type.name, e.g. 'StackVariableSourceType'
     storage: Optional[int] = None  # stack: signed offset rel. SP-at-entry; register: BN register index
+    def_address: Optional[int] = None  # binary address of the defining instruction (not an IL index)
+    function: Optional[int] = None  # BN function start address
+    has_real_def: bool = False  # False for version-0 / parameters (no defining instruction)
+    source_name: Optional[str] = None  # matched C source-variable name from DWARF (None if unknown)
 
 
 class DataflowObject(ABC):

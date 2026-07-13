@@ -60,17 +60,50 @@ class VariableHandler(Handler):
             self._lifter.lift(variable.var.type),
             ssa_label=variable.version,
             is_aliased=is_aliased,
-            provenance=self._variable_provenance(variable.var),
+            provenance=self._variable_provenance(variable.var, variable),
         )
 
-    @staticmethod
-    def _variable_provenance(bnv: bVariable) -> Optional[VariableProvenance]:
-        """Build the provenance (storage location) of a Binary Ninja variable.
+    def _variable_provenance(self, bnv: bVariable, ssa_variable: Optional[SSAVariable] = None) -> Optional[VariableProvenance]:
+        """Build provenance (storage location + DWARF source name) from a Binary Ninja variable.
 
-        Provenance is optional metadata: any failure returns None and never breaks lifting.
+        def_address is the binary address of the SSA version's defining instruction, so it is set
+        only when ssa_variable is given: the real def address (has_real_def=True) if one exists,
+        else the function start as a fallback for version-0/parameters (has_real_def=False). It
+        stays None for the non-SSA case. Provenance is optional metadata: any failure returns None
+        and never breaks lifting.
+
+        Consumed by external tooling that maps dewolf variables to DWARF source variables using the
+        variable NAME as a join key, so do not rename lifted variables without coordinating.
         """
         try:
-            return VariableProvenance(source_type=bnv.source_type.name, storage=bnv.storage)
+            function = bnv.function.start if bnv.function else None
+            source_type = bnv.source_type.name
+            storage = bnv.storage
+        except Exception:
+            return None
+        def_address, has_real_def = None, False
+        if ssa_variable is not None and bnv.function is not None:
+            try:
+                definition = bnv.function.mlil.ssa_form.get_ssa_var_definition(ssa_variable)
+            except Exception:
+                definition = None
+            if definition is not None:
+                def_address, has_real_def = definition.address, True
+            else:
+                def_address = function  # version 0 / parameter: no defining instruction
+        origin = VariableProvenance(
+            source_type=source_type, storage=storage, def_address=def_address, function=function, has_real_def=has_real_def
+        )
+        origin.source_name = self._resolve_source_name(origin, bnv)
+        return origin
+
+    def _resolve_source_name(self, origin: VariableProvenance, bnv: bVariable) -> Optional[str]:
+        """Look up the matching C source-variable name for this variable via DWARF."""
+        try:
+            function = bnv.function
+            if function is None:
+                return None
+            return self._lifter.dwarf.source_name(origin, function.name, self._lifter.bv.arch.get_reg_name)
         except Exception:
             return None
 
