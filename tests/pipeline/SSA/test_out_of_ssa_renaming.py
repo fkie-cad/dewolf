@@ -2,6 +2,7 @@
 
 from decompiler.pipeline.ssa.conditional_attribute_helper import get_phi_pairs
 from decompiler.pipeline.ssa.phi_lifting import PhiFunctionLifter
+from decompiler.pipeline.ssa.variable_classes import VariableClassSplitter
 from decompiler.pipeline.ssa.variable_renaming import (
     ConditionalVariableRenamer,
     MinimalVariableRenamer,
@@ -929,7 +930,7 @@ def test_conditional_component_view_keeps_graph_order():
     graph.add_nodes_from(nodes)
     graph.add_edges_from(zip(nodes, nodes[1:]))
     component = set(nodes[3:9])
-    view = ConditionalVariableRenamer._component_view(graph, component)
+    view = VariableClassSplitter._component_view(graph, component)
     assert list(view.nodes) == nodes[3:9]
     assert list(view.edges) == list(zip(nodes[3:8], nodes[4:9]))
 
@@ -941,11 +942,10 @@ def test_conditional_lp_in_rounds_keeps_last_solution():
     graph.add_nodes_from(nodes)
     graph.add_edges_from(zip(nodes, nodes[1:]), score=1.0)
     pairs = [{nodes[0], nodes[1]}, {nodes[2], nodes[11]}]  # the first has a short path, the second only a path longer than the limit
-    renamer = object.__new__(ConditionalVariableRenamer)
-    renamer.PAIRS_PER_ROUND = 1
-    renamer._must_separate = lambda node_1, node_2: {node_1, node_2} in pairs
+    splitter = VariableClassSplitter(lambda node_1, node_2: {node_1, node_2} in pairs, strategy=3)
+    splitter.PAIRS_PER_ROUND = 1
 
-    renamer._cut_component_by_lp_in_rounds(graph, set(nodes))
+    splitter._cut_component_by_lp_in_rounds(graph, set(nodes))
 
     assert not graph.has_edge(nodes[0], nodes[1])
     assert graph.number_of_edges() == 10

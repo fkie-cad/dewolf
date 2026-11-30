@@ -1,19 +1,16 @@
 """Module for renaming variables in Out of SSA."""
 
 import logging
-import random
 from collections import defaultdict
 from dataclasses import dataclass, field
-from itertools import chain, combinations
-from logging import debug
+from itertools import chain
 from operator import attrgetter
 from typing import DefaultDict, Dict, Iterable, Iterator, List, Optional, Set, Tuple, Union
 
-import networkx as nx
-import numpy as np
 from decompiler.pipeline.ssa.conditional_attribute_helper import PhiPairs
 from decompiler.pipeline.ssa.conditional_weights import ConditionalWeights
-from decompiler.pipeline.ssa.dependency_graph import DependencyNode, dependency_graph_from_cfg
+from decompiler.pipeline.ssa.dependency_graph import dependency_graph_from_cfg
+from decompiler.pipeline.ssa.variable_classes import VariableClassSplitter
 from decompiler.structures.graphs.cfg import ControlFlowGraph
 from decompiler.structures.interferencegraph import InterferenceGraph
 from decompiler.structures.pseudo.expressions import GlobalVariable, Variable
@@ -22,8 +19,7 @@ from decompiler.structures.pseudo.typing import Type
 from decompiler.task import DecompilerTask
 from decompiler.util.insertion_ordered_set import InsertionOrderedSet
 from decompiler.util.lexicographical_bfs import LexicographicalBFS
-from networkx import Graph, connected_components, has_path, minimum_cut, selfloop_edges, shortest_path_length, subgraph_view
-from scipy.optimize import Bounds, LinearConstraint, milp
+from networkx import Graph, connected_components
 
 
 @dataclass
@@ -204,6 +200,15 @@ class VariableRenamer:
                 else:
                     self.renaming_map[variable] = new_variable
 
+    def _function_argument_in(self, variable_class: Iterable[Variable]) -> Optional[Variable]:
+        """Return the function argument (its entry copy) in the given class, or None. Two arguments interfere, so a class has at most one."""
+        argument_set = set(self.variable_for_function_arg.values()).intersection(variable_class)
+        if len(argument_set) > 1:
+            error_message = f"All input arguments should interfere, but the arguments in {argument_set} are in the same color class."
+            logging.error(error_message)
+            raise ValueError(error_message)
+        return argument_set.pop() if argument_set else None
+
     def _new_variable_name_for(self, variable_class: Set[Variable], counter: int) -> Tuple[Variable, int]:
         """
         This function computes the new variable name for the class (set) of input variables
@@ -212,12 +217,7 @@ class VariableRenamer:
         :param counter: The counter for the variable name.
         :return: The new variable name.
         """
-        if argument_set := set(self.variable_for_function_arg.values()).intersection(variable_class):
-            if len(argument_set) > 1:
-                error_message = f"All input arguments should interfere, but the arguments in {argument_set} are in the same color class."
-                logging.error(error_message)
-                raise ValueError(error_message)
-            argument = argument_set.pop()
+        if (argument := self._function_argument_in(variable_class)) is not None:
             new_variable = Variable(argument.name, argument.type)
         else:
             variable, *_ = variable_class
@@ -338,31 +338,12 @@ class MinimalVariableRenamer(VariableRenamer):
                 yield self._variable_classes_handler.color_class_of[neighbor]
 
 
-@dataclass
-class StCut:
-    """A minimum s-t-cut of a dependency graph, separating the nodes `source` and `sink`."""
-
-    source: DependencyNode
-    sink: DependencyNode
-    source_side: Set[DependencyNode]
-    sink_side: Set[DependencyNode]
-    weight: float
-
-
 class ConditionalVariableRenamer(VariableRenamer):
     """
     A renaming strategy that renames the SSA-variables, such that only variables that have a relation with each other can get the same name.
     Therefore, we construct a dependency-graph with weights, telling us how likely these two variables are the same variable, i.e.,
     copy-assignments are more likely to be identically than complicated computations.
     """
-
-    # Strategies 2 and 3 only consider paths up to this length (relative to the approximate diameter) in the LP.
-    PATH_LENGTH_FACTOR = 0.1
-    PATH_LENGTH_OFFSET = 4
-    # Strategy 3 adds the paths of this many interfering pairs to the LP in each round.
-    PAIRS_PER_ROUND = 10
-    # Number of nodes from which the diameter approximation computes the shortest paths.
-    DIAMETER_SAMPLES = 8
 
     def __init__(
         self,
@@ -401,185 +382,8 @@ class ConditionalVariableRenamer(VariableRenamer):
             for variable in members
         }
         dependency_graph = dependency_graph_from_cfg(cfg, self.weights, self.phi_pairs, node_contracted_to)
-        dependency_graph = self.create_variable_classes(dependency_graph)
+        dependency_graph = VariableClassSplitter(self._must_separate, self.weights.strategy).split(dependency_graph)
         self._create_renaming_map(self._extract_classes(dependency_graph))
-
-    def create_variable_classes(self, dependency_graph: Graph) -> Graph:
-        """
-        Split the dependency graph such that no connected component contains two variables that must be separated.
-
-        The connected components of the returned graph are the variable classes. The strategy is selected by the weights file:
-        - 0: compute every needed s-t-cut and apply the lightest first. An s-t-cut is only applied if still necessary.
-        - 1: apply the s-t-cuts one after another, without sorting by weight -> lower runtime, but worse approximation factor.
-        - 2: use an LP solver to compute a multicut. Due to runtime constraints only paths up to a certain dynamic length are
-             considered; the remaining pairs (connected by long paths) are separated by s-t-cuts.
-        - 3: round-based version of strategy 2. Enumerating the paths of all pairs is expensive, solving the LP comparatively cheap,
-             so the paths of only a few pairs are added in each round, until the LP solution separates all pairs.
-        - 4: greedy merging. Merge along the edges in order of decreasing score whenever the two classes contain no pair that must be
-             separated. No cuts, no LP.
-        """
-        strategies = {
-            0: self._cut_lightest_first,
-            1: self._cut_in_order,
-            2: self._cut_by_lp,
-            3: self._cut_by_lp_in_rounds,
-            4: self._merge_greedily,
-        }
-        if self.weights.strategy not in strategies:
-            raise Exception("This Multicut Algorithm is currently not implemented")
-        return strategies[self.weights.strategy](dependency_graph)
-
-    def _cut_lightest_first(self, dependency_graph: Graph) -> Graph:
-        """Strategy 0: compute the s-t-cuts of all interfering pairs of a component, then apply the needed ones, lightest first."""
-        graph = self._copy_without_self_loops(dependency_graph)
-        for component in list(connected_components(graph)):
-            component_graph = self._component_view(graph, component)
-            cuts = [self._minimum_cut(component_graph, source, sink) for source, sink in self._interfering_pairs(component_graph)]
-            cuts.sort(key=attrgetter("weight"))
-            for cut in cuts:
-                if has_path(component_graph, cut.source, cut.sink):
-                    self._remove_edges_between(graph, cut.source_side, cut.sink_side)
-        return graph
-
-    def _cut_in_order(self, dependency_graph: Graph) -> Graph:
-        """Strategy 1: separate the interfering pairs of each component by s-t-cuts, one after another."""
-        graph = self._copy_without_self_loops(dependency_graph)
-        for component in list(connected_components(graph)):
-            component_graph = self._component_view(graph, component)
-            for source, sink in self._interfering_pairs(component_graph):
-                if has_path(component_graph, source, sink):
-                    cut = self._minimum_cut(component_graph, source, sink)
-                    self._remove_edges_between(graph, cut.source_side, cut.sink_side)
-        return graph
-
-    def _cut_by_lp(self, dependency_graph: Graph) -> Graph:
-        """Strategy 2: separate the interfering pairs of each component by a multicut computed with an LP solver."""
-        graph = self._copy_without_self_loops(dependency_graph)
-        for component in list(connected_components(graph)):
-            self._cut_component_by_lp(graph, component)
-        self._separate_remaining_pairs(graph)
-        return graph
-
-    def _cut_component_by_lp(self, graph: Graph, component: Set[DependencyNode]) -> None:
-        """Remove the edges of a multicut that separates all short paths between the interfering pairs of the given component."""
-        component_graph = self._component_view(graph, component)
-        edges, weights = self._edges_and_scores(component_graph)
-        if not edges:
-            return
-        interfering_pairs = self._interfering_pairs(component_graph)
-        diameter = self._approximate_diameter(component_graph)
-        paths = []
-        for source, sink in interfering_pairs:
-            paths.extend(self._short_paths(component_graph, source, sink, diameter))
-        if not paths:
-            return
-        graph.remove_edges_from(self._solve_multicut_lp(self._encode_paths(paths, edges), weights, edges))
-
-    def _cut_by_lp_in_rounds(self, dependency_graph: Graph) -> Graph:
-        """Strategy 3: like strategy 2, but the LP only contains the paths of a few interfering pairs per round."""
-        graph = self._copy_without_self_loops(dependency_graph)
-        for component in list(connected_components(graph)):
-            self._cut_component_by_lp_in_rounds(graph, component)
-        self._separate_remaining_pairs(graph)
-        return graph
-
-    def _cut_component_by_lp_in_rounds(self, graph: Graph, component: Set[DependencyNode]) -> None:
-        """
-        Add the short paths of some interfering pairs to the LP and solve it, until the LP solution also separates all pairs whose paths
-        were not added yet, or no pair with a short path is left. Then the edges of the last solution are removed.
-        """
-        component_graph = self._component_view(graph, component)
-        edges, weights = self._edges_and_scores(component_graph)
-        if not edges:
-            return
-        interfering_pairs = list(self._interfering_pairs(component_graph))
-        if not interfering_pairs:
-            return
-        constraint_rows = []
-        next_pair_index = 0
-        diameter = self._approximate_diameter(component_graph)
-        # Deterministic seed, so that the LP solver always gets the same input for the same graph.
-        random.seed(hash(tuple(sorted(weights))))
-        removed_edges = []
-        while round_paths := self._paths_of_next_round(component_graph, interfering_pairs, next_pair_index, diameter):
-            constraint_rows.extend(self._encode_paths(round_paths, edges))
-            removed_edges = self._solve_multicut_lp(constraint_rows, weights, edges)
-            remaining_graph = Graph(component_graph)
-            remaining_graph.remove_edges_from(removed_edges)
-            next_pair_index = self._index_of_connected_pair(remaining_graph, interfering_pairs)
-            if next_pair_index is None:
-                break
-        graph.remove_edges_from(removed_edges)
-
-    def _paths_of_next_round(
-        self,
-        component_graph: Graph,
-        interfering_pairs: List[Tuple[DependencyNode, DependencyNode]],
-        next_pair_index: int,
-        diameter: int,
-    ) -> List[List[Tuple[DependencyNode, DependencyNode]]]:
-        """
-        Remove up to PAIRS_PER_ROUND pairs from the given list (starting with the given index, then at random) and return their short
-        paths. If none of them has a short path, take further pairs until one has.
-        """
-        paths = []
-        for _ in range(min(self.PAIRS_PER_ROUND, len(interfering_pairs))):
-            source, sink = interfering_pairs.pop(next_pair_index)
-            paths.extend(self._short_paths(component_graph, source, sink, diameter))
-            if interfering_pairs:
-                next_pair_index = random.randint(0, len(interfering_pairs) - 1)
-        while not paths and interfering_pairs:
-            source, sink = interfering_pairs.pop(random.randint(0, len(interfering_pairs) - 1))
-            paths.extend(self._short_paths(component_graph, source, sink, diameter))
-        return paths
-
-    def _merge_greedily(self, dependency_graph: Graph) -> Graph:
-        """
-        Strategy 4: agglomerative merging.
-
-        Starting from singletons, merge along the edges in order of decreasing score
-        whenever the two current classes contain no pair that must be separated. Returns a forest whose components are the classes.
-        """
-        graph = self._copy_without_self_loops(dependency_graph)
-        parent = {node: node for node in graph.nodes}
-        members = {node: [node] for node in graph.nodes}
-        result = Graph()
-        result.add_nodes_from(graph.nodes)
-        for node_1, node_2, score in sorted(graph.edges(data="score"), key=self._greedy_edge_order):
-            root_1, root_2 = self._find_root(parent, node_1), self._find_root(parent, node_2)
-            if root_1 == root_2:
-                continue
-            if any(self._must_separate(member_1, member_2) for member_1 in members[root_1] for member_2 in members[root_2]):
-                continue
-            if len(members[root_1]) < len(members[root_2]):
-                root_1, root_2 = root_2, root_1
-            parent[root_2] = root_1
-            members[root_1].extend(members.pop(root_2))
-            result.add_edge(node_1, node_2, score=score)
-        return result
-
-    @staticmethod
-    def _greedy_edge_order(edge: Tuple[DependencyNode, DependencyNode, float]) -> Tuple[float, List[str]]:
-        """Sort key for strategy 4: decreasing score, ties broken by the names of the end nodes (independent of the hash seed)."""
-        node_1, node_2, score = edge
-        return -score, sorted((f"{node_1.name}#{node_1.ssa_label}", f"{node_2.name}#{node_2.ssa_label}"))
-
-    @staticmethod
-    def _find_root(parent: Dict[DependencyNode, DependencyNode], node: DependencyNode) -> DependencyNode:
-        """Return the root of the union-find tree of the given node, halving the path on the way."""
-        while parent[node] != node:
-            parent[node] = parent[parent[node]]
-            node = parent[node]
-        return node
-
-    @staticmethod
-    def _copy_without_self_loops(dependency_graph: Graph) -> Graph:
-        """Return a copy of the dependency graph without self-loops (they do not add any value, but cause problems for the cuts)."""
-        dependency_graph.remove_edges_from(list(selfloop_edges(dependency_graph)))
-        graph = Graph()
-        graph.add_nodes_from(dependency_graph.nodes())
-        graph.add_edges_from(dependency_graph.edges(data=True))
-        return graph
 
     def _must_separate(self, variable_1: Variable, variable_2: Variable) -> bool:
         """
@@ -603,103 +407,6 @@ class ConditionalVariableRenamer(VariableRenamer):
             return True
         return False
 
-    def _interfering_pairs(self, graph: Graph) -> List[Tuple[DependencyNode, DependencyNode]]:
-        """Return all pairs of nodes in the same connected component of the given graph that must be separated."""
-        interfering_pairs = []
-        for component in connected_components(graph):
-            # A component is a set, whose order depends on the hash seed, so take its nodes in the order of the graph.
-            for node_1, node_2 in combinations([node for node in graph if node in component], 2):
-                if self._must_separate(node_1, node_2):
-                    interfering_pairs.append((node_1, node_2))
-        return interfering_pairs
-
-    @staticmethod
-    def _component_view(graph: Graph, component: Set[DependencyNode]) -> Graph:
-        """
-        Return a view of the subgraph induced by the given component that iterates its nodes and edges in the order of the graph.
-        graph.subgraph(component) iterates over the component set for small components, so its order would depend on the hash seed.
-        """
-        return subgraph_view(graph, filter_node=component.__contains__)
-
-    @staticmethod
-    def _minimum_cut(graph: Graph, source: DependencyNode, sink: DependencyNode) -> StCut:
-        """Compute a minimum s-t-cut of the given graph, weighted by the edge scores."""
-        weight, (source_side, sink_side) = minimum_cut(graph, source, sink, capacity="score")
-        return StCut(source, sink, source_side, sink_side, weight)
-
-    @staticmethod
-    def _remove_edges_between(graph: Graph, side_1: Set[DependencyNode], side_2: Set[DependencyNode]) -> None:
-        """Remove all edges of the given graph between the two given sets of nodes."""
-        graph.remove_edges_from([(node_1, node_2) for node_1 in side_1 for node_2 in graph.neighbors(node_1) if node_2 in side_2])
-
-    def _separate_remaining_pairs(self, graph: Graph) -> None:
-        """Separate the interfering pairs that the LP missed because of the path length condition by s-t-cuts (usually only a few)."""
-        for source, sink in self._interfering_pairs(graph):
-            if has_path(graph, source, sink):
-                cut = self._minimum_cut(graph, source, sink)
-                self._remove_edges_between(graph, cut.source_side, cut.sink_side)
-
-    @staticmethod
-    def _edges_and_scores(graph: Graph) -> Tuple[List[Tuple[DependencyNode, DependencyNode]], List[float]]:
-        """Return the edges of the given graph and their scores, in the same order."""
-        edges_with_scores = list(graph.edges(data="score"))
-        return [(node_1, node_2) for node_1, node_2, _ in edges_with_scores], [score for _, _, score in edges_with_scores]
-
-    def _short_paths(
-        self, graph: Graph, source: DependencyNode, sink: DependencyNode, diameter: int
-    ) -> List[List[Tuple[DependencyNode, DependencyNode]]]:
-        """Return all simple paths (as lists of edges) between source and sink whose length is bounded relative to the diameter."""
-        return list(nx.all_simple_edge_paths(graph, source, sink, self.PATH_LENGTH_FACTOR * diameter + self.PATH_LENGTH_OFFSET))
-
-    @staticmethod
-    def _encode_paths(
-        paths: List[List[Tuple[DependencyNode, DependencyNode]]], edges: List[Tuple[DependencyNode, DependencyNode]]
-    ) -> List[List[float]]:
-        """Encode the paths as rows of the LP constraint matrix: one entry per edge, set to 1 iff the edge is part of the path."""
-        rows = []
-        for path in paths:
-            row = np.zeros(len(edges)).tolist()
-            for edge in path:
-                if edge in edges:
-                    row[edges.index(edge)] = 1
-                else:
-                    row[edges.index((edge[1], edge[0]))] = 1
-            rows.append(row)
-        return rows
-
-    @staticmethod
-    def _solve_multicut_lp(
-        rows: List[List[float]], weights: List[float], edges: List[Tuple[DependencyNode, DependencyNode]]
-    ) -> List[Tuple[DependencyNode, DependencyNode]]:
-        """Return the edges of minimum total weight such that each path (row) contains at least one of them."""
-        constraint = LinearConstraint(rows, np.ones((len(rows),)), np.inf)
-        result = milp(c=weights, integrality=np.ones(len(weights)), bounds=Bounds(0, 1), constraints=constraint)
-        if not result.success:
-            raise Exception("Something went wrong while solving the LP")
-        if result.status != 0:
-            debug(f"LP-Solver: Status: {result.status}; Bound: {result.mip_dual_bound}")
-        return [edges[index] for index, selected in enumerate(result.x) if selected == 1]
-
-    def _approximate_diameter(self, graph: Graph) -> int:
-        """Approximate the diameter of the given graph by the longest shortest path from some nodes, chosen with a fixed seed."""
-        if graph.number_of_edges() == 0 or graph.number_of_nodes() == 0:
-            return 0
-        nodes = sorted(graph.nodes(), key=lambda node: f"{node.name}{node.ssa_label}")
-        random.seed(str([(node.name, node.ssa_label) for node in nodes]))  # a str seed does not depend on the hash seed
-        maximum = 0
-        for _ in range(self.DIAMETER_SAMPLES):
-            path_lengths = shortest_path_length(graph, nodes[random.randint(0, len(nodes) - 1)])
-            maximum = max(max(path_lengths.values()), maximum)
-        return maximum
-
-    @staticmethod
-    def _index_of_connected_pair(graph: Graph, pairs: List[Tuple[DependencyNode, DependencyNode]]) -> Optional[int]:
-        """Return the index of the first pair that is still connected in the given graph, or None if there is none."""
-        for index, (source, sink) in enumerate(pairs):
-            if has_path(graph, source, sink):
-                return index
-        return None
-
     def _extract_classes(self, dependency_graph: Graph) -> List[List[Variable]]:
         """Return the variable classes, i.e., the variables of each connected component of the dependency graph, split by type."""
         # A component is a set, so order its nodes by their position in the graph: the first variable names the class,
@@ -707,7 +414,9 @@ class ConditionalVariableRenamer(VariableRenamer):
         position = {node: index for index, node in enumerate(dependency_graph.nodes)}
         classes = []
         for component in connected_components(dependency_graph):
-            variables = list(chain.from_iterable(self._variables_contracted_to[node] for node in sorted(component, key=position.__getitem__)))
+            variables = list(
+                chain.from_iterable(self._variables_contracted_to[node] for node in sorted(component, key=position.__getitem__))
+            )
             types = list(dict.fromkeys(variable.type for variable in variables))
             if len(types) <= 1:
                 classes.append(variables)
@@ -720,14 +429,12 @@ class ConditionalVariableRenamer(VariableRenamer):
         """Give all variables of a class the same new name, the name of a global variable or function argument if it contains one."""
         suffix_counter = 0
         assigned_names = set()
-        variable_for_function_arg: Dict[str, Variable] = self._get_function_argument_variables(self.task.function_parameters)
-        function_arg_for_variable: Dict[Variable, str] = {variable: name for name, variable in variable_for_function_arg.items()}
         for variable_class in classes:
             global_variables = [variable for variable in variable_class if isinstance(variable, GlobalVariable)]
             if global_variables:
                 self._rename_to_global_variable(variable_class, global_variables[0])
                 continue
-            new_name = self._class_name(variable_class, function_arg_for_variable)
+            new_name = self._class_name(variable_class)
             while new_name in assigned_names:
                 new_name = f"{new_name}__{suffix_counter}"
                 suffix_counter += 1
@@ -749,10 +456,7 @@ class ConditionalVariableRenamer(VariableRenamer):
                 global_variable.tags,
             )
 
-    @staticmethod
-    def _class_name(variable_class: List[Variable], function_arg_for_variable: Dict[Variable, str]) -> str:
+    def _class_name(self, variable_class: List[Variable]) -> str:
         """Return the name of the function argument in the class if there is one, otherwise the name of its first variable."""
-        for variable in variable_class:
-            if variable in function_arg_for_variable:
-                return function_arg_for_variable[variable]
-        return variable_class[0].name
+        argument = self._function_argument_in(variable_class)
+        return variable_class[0].name if argument is None else argument.name
