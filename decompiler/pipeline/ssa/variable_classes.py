@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from itertools import combinations
 from logging import debug
 from operator import attrgetter
-from typing import Dict, List, Optional, Set, Tuple
+from typing import List, Optional, Set, Tuple
 
 import numpy as np
 from decompiler.pipeline.ssa.conditional_attribute_helper import cannot_share_name
@@ -82,6 +82,15 @@ class VariableClassSplitter:
             raise Exception("This Multicut Algorithm is currently not implemented")
         self._remove_forced_cuts(dependency_graph)
         return strategies[self.strategy](dependency_graph)
+
+    def _remove_forced_cuts(self, dependency_graph: Graph) -> None:
+        """
+        Remove the edges between nodes that cannot share a name: every valid split removes them, so removing them up front keeps them
+        from influencing the choice of the remaining cuts.
+        """
+        dependency_graph.remove_edges_from(
+            [(node_1, node_2) for node_1, node_2 in dependency_graph.edges if cannot_share_name(self.interference_graph, node_1, node_2)]
+        )
 
     def _cut_lightest_first(self, graph: Graph) -> Graph:
         """Strategy 0: compute the s-t-cuts of all interfering pairs of a component, then apply the needed ones, lightest first."""
@@ -190,45 +199,34 @@ class VariableClassSplitter:
         Starting from singletons, merge along the edges in order of decreasing score
         whenever the two current classes contain no pair that must be separated. Returns a forest whose components are the classes.
         """
-        parent = {node: node for node in graph.nodes}
-        members = {node: [node] for node in graph.nodes}
-        result = Graph()
-        result.add_nodes_from(graph.nodes)
-        for node_1, node_2, score in sorted(graph.edges(data="score"), key=self._greedy_edge_order):
-            root_1, root_2 = self._find_root(parent, node_1), self._find_root(parent, node_2)
-            if root_1 == root_2:
+        # Every class is represented by one of its nodes; representative_of maps each node to the representative of its class.
+        representative_of = {node: node for node in graph.nodes}
+        members_of_class = {node: [node] for node in graph.nodes}
+        split_dependency_graph = Graph()
+        split_dependency_graph.add_nodes_from(graph.nodes)
+        for node_1, node_2, score in sorted(graph.edges(data="score"), key=self._greedy_edge_order, reverse=True):
+            class_representative_1, class_representative_2 = representative_of[node_1], representative_of[node_2]
+            if class_representative_1 == class_representative_2:
                 continue
-            if any(cannot_share_name(self.interference_graph, member_1, member_2) for member_1 in members[root_1] for member_2 in members[root_2]):
+            if any(
+                cannot_share_name(self.interference_graph, member_1, member_2)
+                for member_1 in members_of_class[class_representative_1]
+                for member_2 in members_of_class[class_representative_2]
+            ):
                 continue
-            if len(members[root_1]) < len(members[root_2]):
-                root_1, root_2 = root_2, root_1
-            parent[root_2] = root_1
-            members[root_1].extend(members.pop(root_2))
-            result.add_edge(node_1, node_2, score=score)
-        return result
+            if len(members_of_class[class_representative_1]) < len(members_of_class[class_representative_2]):
+                class_representative_1, class_representative_2 = class_representative_2, class_representative_1
+            for member in members_of_class[class_representative_2]:
+                representative_of[member] = class_representative_1
+            members_of_class[class_representative_1].extend(members_of_class.pop(class_representative_2))
+            split_dependency_graph.add_edge(node_1, node_2, score=score)
+        return split_dependency_graph
 
     @staticmethod
     def _greedy_edge_order(edge: Tuple[DependencyNode, DependencyNode, float]) -> Tuple[float, List[str]]:
-        """Sort key for strategy 4: decreasing score, ties broken by the names of the end nodes (independent of the hash seed)."""
+        """Sort key for strategy 4: the score, ties broken by the names of the end nodes (independent of the hash seed)."""
         node_1, node_2, score = edge
-        return -score, sorted((f"{node_1.name}#{node_1.ssa_label}", f"{node_2.name}#{node_2.ssa_label}"))
-
-    @staticmethod
-    def _find_root(parent: Dict[DependencyNode, DependencyNode], node: DependencyNode) -> DependencyNode:
-        """Return the root of the union-find tree of the given node, halving the path on the way."""
-        while parent[node] != node:
-            parent[node] = parent[parent[node]]
-            node = parent[node]
-        return node
-
-    def _remove_forced_cuts(self, dependency_graph: Graph) -> None:
-        """
-        Remove the edges between nodes that cannot share a name: every valid split removes them, so removing them up front keeps them
-        from influencing the choice of the remaining cuts.
-        """
-        dependency_graph.remove_edges_from(
-            [(node_1, node_2) for node_1, node_2 in dependency_graph.edges if cannot_share_name(self.interference_graph, node_1, node_2)]
-        )
+        return score, sorted((str(node_1), str(node_2)))
 
     def _interfering_pairs(self, graph: Graph) -> List[Tuple[DependencyNode, DependencyNode]]:
         """Return all pairs of nodes in the same connected component of the given graph that must be separated."""
