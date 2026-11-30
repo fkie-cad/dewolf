@@ -3,12 +3,12 @@
 from __future__ import annotations
 
 import textwrap
-from itertools import combinations, product
+from itertools import combinations
 from logging import warning
 from re import compile
 from subprocess import CompletedProcess, run
 from sys import stdout
-from typing import TYPE_CHECKING, Dict, TextIO, Tuple
+from typing import TYPE_CHECKING, Dict, TextIO
 
 import z3
 from binaryninja import BranchType, EdgePenStyle, EdgeStyle, FlowGraph, FlowGraphNode, HighlightStandardColor, ThemeColor, show_graph_report
@@ -193,7 +193,7 @@ class DecoratedDependencyGraph(DecoratedGraph):
     @classmethod
     def from_dependency_graph(cls, dependency_graph: Graph, interference_graph: InterferenceGraph) -> DecoratedDependencyGraph:
         """
-        Generate a decorated graph from the given dependency graph (nodes are tuples of variables, edges have a score).
+        Generate a decorated graph from the given dependency graph (nodes are variables, edges have a score).
 
         Each node of the dependency graph is a node, each dependency an undirected edge labeled with its score, and two nodes of the
         same connected component that contain interfering variables are connected by a red, undirected edge.
@@ -206,13 +206,13 @@ class DecoratedDependencyGraph(DecoratedGraph):
             graph._graph.add_edge(node_ids[node_1], node_ids[node_2], **cls.DEPENDENCY_DECORATION, label=f"{score:.4g}")
         for component in connected_components(dependency_graph):
             for node_1, node_2 in combinations(sorted(component, key=node_ids.__getitem__), 2):
-                if any(interference_graph.has_edge(variable_1, variable_2) for variable_1, variable_2 in product(node_1, node_2)):
+                if interference_graph.has_edge(node_1, node_2):
                     graph._graph.add_edge(node_ids[node_1], node_ids[node_2], **cls.INTERFERENCE_DECORATION)
         return graph
 
-    def decorate_node(self, node: Tuple[Variable, ...], node_id: int):
+    def decorate_node(self, node: Variable, node_id: int):
         """Decorate the given dependency-graph node with dotviz attributes, listing its variables."""
-        label = "\n".join(f"{variable}: {variable.type}, aliased: {variable.is_aliased}" for variable in node)
+        label = f"{node}: {node.type}, aliased: {node.is_aliased}"
         self._graph.add_node(node_id, **self.NODE_DECORATION, label=label)
 
 

@@ -924,7 +924,7 @@ def test_conditional_renaming_interfering_copy():
 
 def test_conditional_component_view_keeps_graph_order():
     """The component view iterates nodes and edges in the order of the graph, not of the component set (hash-seed dependent)."""
-    nodes = [(Variable(f"v{index}", Integer.int32_t(), index),) for index in range(20)]
+    nodes = [Variable(f"v{index}", Integer.int32_t(), index) for index in range(20)]
     graph = Graph()
     graph.add_nodes_from(nodes)
     graph.add_edges_from(zip(nodes, nodes[1:]))
@@ -936,7 +936,7 @@ def test_conditional_component_view_keeps_graph_order():
 
 def test_conditional_lp_in_rounds_keeps_last_solution():
     """If the last round leaves a pair connected only by a long path, the edges of the last LP solution are still removed."""
-    nodes = [(Variable(f"v{index}", Integer.int32_t(), index),) for index in range(12)]
+    nodes = [Variable(f"v{index}", Integer.int32_t(), index) for index in range(12)]
     graph = Graph()
     graph.add_nodes_from(nodes)
     graph.add_edges_from(zip(nodes, nodes[1:]), score=1.0)

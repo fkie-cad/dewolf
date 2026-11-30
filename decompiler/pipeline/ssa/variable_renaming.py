@@ -394,13 +394,13 @@ class ConditionalVariableRenamer(VariableRenamer):
         :param cfg: The control flow graph from which the dependency graph is derived.
         """
         # Only the representatives remain in the contracted interference graph, the other variables keep a stale entry of their own.
-        contracted_node_of = {
-            variable: tuple(members)
+        node_contracted_to = {
+            variable: representative
             for representative, members in self._variables_contracted_to.items()
             if representative in self.interference_graph
             for variable in members
         }
-        dependency_graph = dependency_graph_from_cfg(cfg, self.weights, self.phi_pairs, contracted_node_of)
+        dependency_graph = dependency_graph_from_cfg(cfg, self.weights, self.phi_pairs, node_contracted_to)
         dependency_graph = self.create_variable_classes(dependency_graph)
         self._create_renaming_map(self._extract_classes(dependency_graph))
 
@@ -562,7 +562,7 @@ class ConditionalVariableRenamer(VariableRenamer):
     def _greedy_edge_order(edge: Tuple[DependencyNode, DependencyNode, float]) -> Tuple[float, List[str]]:
         """Sort key for strategy 4: decreasing score, ties broken by the names of the end nodes (independent of the hash seed)."""
         node_1, node_2, score = edge
-        return -score, sorted((f"{node_1[0].name}#{node_1[0].ssa_label}", f"{node_2[0].name}#{node_2[0].ssa_label}"))
+        return -score, sorted((f"{node_1.name}#{node_1.ssa_label}", f"{node_2.name}#{node_2.ssa_label}"))
 
     @staticmethod
     def _find_root(parent: Dict[DependencyNode, DependencyNode], node: DependencyNode) -> DependencyNode:
@@ -581,16 +581,15 @@ class ConditionalVariableRenamer(VariableRenamer):
         graph.add_edges_from(dependency_graph.edges(data=True))
         return graph
 
-    def _must_separate(self, node_1: DependencyNode, node_2: DependencyNode) -> bool:
+    def _must_separate(self, variable_1: Variable, variable_2: Variable) -> bool:
         """
         True iff the two (contracted) nodes may not share a name: they interfere, differ in type or aliasing, or mix (different) globals.
 
         This must stay the same rule as conditional_attribute_helper.cannot_share_name.
         """
-        variable_1, variable_2 = node_1[0], node_2[0]
         if variable_1.type is None or variable_2.type is None:
             raise Exception("Encountered a None type variable in the SSA-Stage!")
-        if self.interference_graph.are_interfering(*node_1, *node_2):
+        if self.interference_graph.are_interfering(variable_1, variable_2):
             return True
         if variable_1.type != variable_2.type:
             return True
@@ -685,8 +684,8 @@ class ConditionalVariableRenamer(VariableRenamer):
         """Approximate the diameter of the given graph by the longest shortest path from some nodes, chosen with a fixed seed."""
         if graph.number_of_edges() == 0 or graph.number_of_nodes() == 0:
             return 0
-        nodes = sorted(graph.nodes(), key=lambda node: f"{node[0].name}{node[0].ssa_label}")
-        random.seed(str([(node[0].name, node[0].ssa_label) for node in nodes]))  # a str seed does not depend on the hash seed
+        nodes = sorted(graph.nodes(), key=lambda node: f"{node.name}{node.ssa_label}")
+        random.seed(str([(node.name, node.ssa_label) for node in nodes]))  # a str seed does not depend on the hash seed
         maximum = 0
         for _ in range(self.DIAMETER_SAMPLES):
             path_lengths = shortest_path_length(graph, nodes[random.randint(0, len(nodes) - 1)])
@@ -708,7 +707,7 @@ class ConditionalVariableRenamer(VariableRenamer):
         position = {node: index for index, node in enumerate(dependency_graph.nodes)}
         classes = []
         for component in connected_components(dependency_graph):
-            variables = list(chain(*sorted(component, key=position.__getitem__)))
+            variables = list(chain.from_iterable(self._variables_contracted_to[node] for node in sorted(component, key=position.__getitem__)))
             types = list(dict.fromkeys(variable.type for variable in variables))
             if len(types) <= 1:
                 classes.append(variables)

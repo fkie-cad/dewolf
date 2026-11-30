@@ -242,9 +242,9 @@ class TestDecoratedDependencyGraph:
         """Dependency edges are undirected and labeled with their score, interfering nodes of one component get a red edge."""
         a, b, c, d = (Variable(name, Integer.int32_t(), ssa_label=0) for name in "abcd")
         dependency_graph = Graph()
-        dependency_graph.add_nodes_from([(a,), (b,), (c,), (d,)])
-        dependency_graph.add_edge((a,), (b,), score=0.5)
-        dependency_graph.add_edge((b,), (c,), score=2.0)
+        dependency_graph.add_nodes_from([a, b, c, d])
+        dependency_graph.add_edge(a, b, score=0.5)
+        dependency_graph.add_edge(b, c, score=2.0)
         interference_graph = InterferenceGraph()
         interference_graph.add_edge(a, c)
         interference_graph.add_edge(a, d)  # d is in another component, so this interference is not shown
