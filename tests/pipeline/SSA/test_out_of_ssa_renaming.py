@@ -3,6 +3,7 @@
 from decompiler.pipeline.ssa.conditional_attribute_helper import get_phi_pairs
 from decompiler.pipeline.ssa.phi_lifting import PhiFunctionLifter
 from decompiler.pipeline.ssa.variable_classes import VariableClassSplitter
+from decompiler.structures.pseudo.expressions import GlobalVariable, VariableProvenance
 from decompiler.pipeline.ssa.variable_renaming import (
     ConditionalVariableRenamer,
     MinimalVariableRenamer,
@@ -992,3 +993,28 @@ def test_conditional_renaming_aliased_with_different_types():
     renamer = _conditional_renamer(task, InterferenceGraph(cfg))
 
     assert renamer.renaming_map[x1] == renamer.renaming_map[x2] == Variable("x", Integer.int32_t(), is_aliased=True)
+
+
+def test_conditional_renaming_keeps_provenance_of_renamed_variable():
+    """The renamed variable keeps the provenance of the SSA-variable it replaces, also when renamed to a global variable."""
+    provenance_1, provenance_2 = VariableProvenance("StackVariableSourceType", -8), VariableProvenance("RegisterVariableSourceType", 3)
+    x1 = Variable("x", Integer.int32_t(), 1, provenance=provenance_1)
+    g1 = GlobalVariable("g", Integer.int32_t(), Constant(0, Integer.int32_t()), 1, provenance=provenance_1)
+    g2 = GlobalVariable("g", Integer.int32_t(), Constant(0, Integer.int32_t()), 2, provenance=provenance_2)
+    cfg = ControlFlowGraph()
+    cfg.add_node(
+        BasicBlock(
+            0,
+            [
+                Assignment(x1, Constant(5, Integer.int32_t())),
+                Assignment(g2, g1),
+                Assignment(ListOperation([]), Call(FunctionSymbol("fun", 0), [x1, g2])),
+            ],
+        )
+    )
+    task = decompiler_task(cfg, SSAOptions.conditional)
+    renamer = _conditional_renamer(task, InterferenceGraph(cfg))
+
+    assert renamer.renaming_map[x1].provenance == provenance_1
+    assert renamer.renaming_map[g1].provenance == provenance_1
+    assert renamer.renaming_map[g2].provenance == provenance_2

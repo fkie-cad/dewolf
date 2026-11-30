@@ -437,12 +437,14 @@ class ConditionalVariableRenamer(VariableRenamer):
                 assigned_names.add(new_name)
             class_type = self.class_type(variable_class)
             for variable in variable_class:
-                self.renaming_map[variable] = Variable(new_name, class_type, None, variable.is_aliased, variable, variable.tags)
+                self.renaming_map[variable] = Variable(
+                    new_name, class_type, None, variable.is_aliased, variable, variable.tags, provenance=variable.provenance
+                )
 
     def _rename_to_global_variable(self, variable_class: List[Variable], global_variable: GlobalVariable) -> None:
-        """Rename all variables of the given class to the given global variable."""
+        """Rename all variables of the given class to the given global variable; tags and provenance stay those of the renamed variable."""
         for variable in variable_class:
-            renamed_variable = global_variable.copy(ssa_name=variable)
+            renamed_variable = global_variable.copy(ssa_name=variable, tags=variable.tags, provenance=variable.provenance)
             renamed_variable.ssa_label = None  # copy keeps the SSA-label if None is given
             self.renaming_map[variable] = renamed_variable
 
