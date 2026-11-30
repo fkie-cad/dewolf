@@ -1224,3 +1224,76 @@ def test_phi_function_in_head4():
     assert interference_graph.number_of_nodes() == 5 and interference_graph.number_of_edges() == 3
     assert set(interference_graph.neighbors(v0)) == {v1}
     assert set(interference_graph.neighbors(u1)) == {u2, u3}
+
+
+def test_unused_function_parameters_interfere():
+    """
+    The entry copies of the unused parameters a and b interfere with each other and with w#0, which is live at function entry,
+    but not with the later copy a#3 or with v#1.
+    +----------------------+
+    |          0.          |
+    |   v#1 = w#0 + 0x1    |
+    |   if(v#1 < 0xa)      |
+    +----------------------+
+       |              |
+       v              v
+    +----------------+  +----------------+
+    |       1.       |  |       2.       |
+    |  a#3 = v#1     |  |  return v#1    |
+    |  return a#3    |  +----------------+
+    +----------------+
+    """
+    a_0, a_3 = Variable("a", Integer.int32_t(), 0), Variable("a", Integer.int32_t(), 3)
+    b_0 = Variable("b", Integer.int32_t(), 0)
+    w_0 = Variable("w", Integer.int32_t(), 0)
+    nodes = [
+        BasicBlock(
+            0,
+            [
+                Assignment(v_1, BinaryOperation(OperationType.plus, [w_0, Constant(1)])),
+                Branch(Condition(OperationType.less, [v_1, Constant(10)])),
+            ],
+        ),
+        BasicBlock(1, [Assignment(a_3, v_1), Return([a_3])]),
+        BasicBlock(2, [Return([v_1])]),
+    ]
+    cfg = ControlFlowGraph()
+    cfg.add_nodes_from(nodes)
+    cfg.add_edges_from([UnconditionalEdge(nodes[0], nodes[1]), UnconditionalEdge(nodes[0], nodes[2])])
+
+    interference_graph = InterferenceGraph(cfg, [Variable("a", Integer.int32_t()), Variable("b", Integer.int32_t())])
+
+    assert set(interference_graph.neighbors(a_0)) == {b_0, w_0}
+    assert set(interference_graph.neighbors(b_0)) == {a_0, w_0}
+    assert not interference_graph.are_interfering(a_3, a_0) and not interference_graph.are_interfering(a_3, b_0)
+    assert a_0 not in InterferenceGraph(cfg).nodes
+
+
+def test_function_parameter_entry_copy_type():
+    """A used entry copy keeps its type and aliasing, an unused one takes them from the parameter.
+    +----------------------+
+    |          0.          |
+    |   a#2 = b#0          |
+    |   a#4 = a#2 + 0x1    |
+    |   return a#4         |
+    +----------------------+
+    """
+    b_0 = Variable("b", Integer.char(), 0, is_aliased=True)
+    a_2, a_4 = Variable("a", Integer.char(), 2, is_aliased=True), Variable("a", Integer.int32_t(), 4)
+    node = BasicBlock(
+        0,
+        [
+            Assignment(a_2, b_0),
+            Assignment(a_4, BinaryOperation(OperationType.plus, [a_2, Constant(1)])),
+            Return([a_4]),
+        ],
+    )
+    cfg = ControlFlowGraph()
+    cfg.add_node(node)
+
+    interference_graph = InterferenceGraph(cfg, [Variable("a", Integer.int64_t()), Variable("b", Integer.int64_t())])
+
+    a_0 = Variable("a", Integer.int64_t(), 0)
+    assert {a_0, b_0} <= set(interference_graph.nodes)
+    assert Variable("b", Integer.int64_t(), 0) not in interference_graph.nodes
+    assert interference_graph.are_interfering(a_0, b_0)

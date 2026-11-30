@@ -405,11 +405,52 @@ def test_minimal_renaming_function_arguments_same_color(variable_v, variable_u):
     cfg = ControlFlowGraph()
     cfg.add_node(node)
     task = decompiler_task(cfg, None, [Variable("v", Integer.int32_t()), Variable("u", Integer.int32_t())])
-    interference_graph = InterferenceGraph()
-    interference_graph.add_nodes_from([variable_v[0], variable_v[1], variable_u[0]])
+    interference_graph = InterferenceGraph(cfg, task.function_parameters)
 
     minimal_variable_renamer = MinimalVariableRenamer(task, interference_graph)
     assert minimal_variable_renamer.renaming_map[variable_v[0]] != minimal_variable_renamer.renaming_map[variable_u[0]]
+
+
+@pytest.fixture()
+def task_with_unused_parameter(variable_v, variable_u) -> DecompilerTask:
+    """
+    The parameter v is unused, only its later copy v#3 is defined. v#3 does not interfere with the parameter u#0.
+    +---------------------+
+    |         0.          |
+    |  v#3 = u#0 + 0x1    |
+    |  printf(v#3)        |
+    +---------------------+
+    """
+    instructions = [
+        Assignment(variable_v[3], BinaryOperation(OperationType.plus, [variable_u[0], Constant(1)])),
+        Assignment(ListOperation([]), Call(imp_function_symbol("printf"), [variable_v[3]])),
+    ]
+    cfg = ControlFlowGraph()
+    cfg.add_node(BasicBlock(0, instructions))
+    return decompiler_task(cfg, None, [Variable("v", Integer.int32_t()), Variable("u", Integer.int32_t())])
+
+
+def test_renaming_defined_copy_is_not_the_unused_parameter(task_with_unused_parameter, variable_v, variable_u):
+    """The parameter v is its entry copy v#0, even though it is unused, and not the defined copy v#3."""
+    task = task_with_unused_parameter
+    minimal_variable_renamer = MinimalVariableRenamer(task, InterferenceGraph(task.graph, task.function_parameters))
+    simple_variable_renamer = SimpleVariableRenamer(task, InterferenceGraph(task.graph, task.function_parameters))
+
+    assert minimal_variable_renamer.variable_for_function_arg == {"v": variable_v[0], "u": variable_u[0]}
+    assert simple_variable_renamer.renaming_map[variable_v[0]] == Variable("v", Integer.int32_t())
+    assert simple_variable_renamer.renaming_map[variable_v[3]] == Variable("v_3", Integer.int32_t())
+
+
+def test_minimal_renaming_unused_parameter_keeps_distinct_name(task_with_unused_parameter, variable_v, variable_u):
+    """The unused parameter v and the parameter u get distinct names, although v#3 does not interfere with u#0."""
+    task = task_with_unused_parameter
+    interference_graph = InterferenceGraph(task.graph, task.function_parameters)
+    assert not interference_graph.are_interfering(variable_v[3], variable_u[0])
+
+    minimal_variable_renamer = MinimalVariableRenamer(task, interference_graph)
+
+    assert minimal_variable_renamer.renaming_map[variable_v[0]] == Variable("v", Integer.int32_t())
+    assert minimal_variable_renamer.renaming_map[variable_u[0]] == Variable("u", Integer.int32_t())
 
 
 def test_minimal_renaming_problem_function_argument_name(variable_v):

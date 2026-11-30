@@ -118,7 +118,7 @@ class OutOfSsaTranslation(PipelineStage):
             - Easy renaming of the variables and update the instructions accordingly.
         """
         PhiDependencyResolver(self._phi_functions_of).resolve()
-        self.interference_graph = InterferenceGraph(self.task.graph)
+        self.interference_graph = InterferenceGraph(self.task.graph, self.task.function_parameters)
         PhiFunctionLifter(self.task.graph, self.interference_graph, self._phi_functions_of).lift()
         SimpleVariableRenamer(self.task, self.interference_graph).rename()
 
@@ -129,7 +129,7 @@ class OutOfSsaTranslation(PipelineStage):
             - We then remove the circular dependency of the Phi-functions
             - Afterwards, we remove the Phi-functions by lifting them to their predecessor basic blocks.
         """
-        self.interference_graph = InterferenceGraph(self.task.graph)
+        self.interference_graph = InterferenceGraph(self.task.graph, self.task.function_parameters)
         MinimalVariableRenamer(self.task, self.interference_graph).rename()
         PhiDependencyResolver(self._phi_functions_of).resolve()
         PhiFunctionCleaner(self._phi_functions_of).clean_up()
@@ -143,7 +143,7 @@ class OutOfSsaTranslation(PipelineStage):
             - Afterwards, we rename the variables using coloring. This is not optimal anymore, because the graph is not chordal anymore.
         """
         PhiDependencyResolver(self._phi_functions_of).resolve()
-        self.interference_graph = InterferenceGraph(self.task.graph)
+        self.interference_graph = InterferenceGraph(self.task.graph, self.task.function_parameters)
         PhiFunctionLifter(self.task.graph, self.interference_graph, self._phi_functions_of).lift()
         MinimalVariableRenamer(self.task, self.interference_graph).rename()
 
@@ -166,7 +166,7 @@ class OutOfSsaTranslation(PipelineStage):
             - Afterwards, we rename the variables by considering their dependency on each other.
         """
         PhiDependencyResolver(self._phi_functions_of).resolve()
-        self.interference_graph = InterferenceGraph(self.task.graph)
+        self.interference_graph = InterferenceGraph(self.task.graph, self.task.function_parameters)
         PhiFunctionLifter(self.task.graph, self.interference_graph, self._phi_functions_of).lift()
         ConditionalVariableRenamer(self.task, self.interference_graph).rename()
 
