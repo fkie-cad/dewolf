@@ -996,11 +996,14 @@ def test_conditional_renaming_aliased_with_different_types():
 
 
 def test_conditional_renaming_keeps_provenance_of_renamed_variable():
-    """The renamed variable keeps the provenance of the SSA-variable it replaces, also when renamed to a global variable."""
-    provenance_1, provenance_2 = VariableProvenance("StackVariableSourceType", -8), VariableProvenance("RegisterVariableSourceType", 3)
+    """
+    The renamed variable has the provenance of the SSA-variable it replaces, also when renamed to a global variable, and never the
+    provenance of another variable of its class (g2 has none, so it must not get the one of g1).
+    """
+    provenance_1 = VariableProvenance("StackVariableSourceType", -8)
     x1 = Variable("x", Integer.int32_t(), 1, provenance=provenance_1)
     g1 = GlobalVariable("g", Integer.int32_t(), Constant(0, Integer.int32_t()), 1, provenance=provenance_1)
-    g2 = GlobalVariable("g", Integer.int32_t(), Constant(0, Integer.int32_t()), 2, provenance=provenance_2)
+    g2 = GlobalVariable("g", Integer.int32_t(), Constant(0, Integer.int32_t()), 2)
     cfg = ControlFlowGraph()
     cfg.add_node(
         BasicBlock(
@@ -1017,4 +1020,4 @@ def test_conditional_renaming_keeps_provenance_of_renamed_variable():
 
     assert renamer.renaming_map[x1].provenance == provenance_1
     assert renamer.renaming_map[g1].provenance == provenance_1
-    assert renamer.renaming_map[g2].provenance == provenance_2
+    assert renamer.renaming_map[g2].provenance is None  # not the provenance of g1, the global the class is renamed to
