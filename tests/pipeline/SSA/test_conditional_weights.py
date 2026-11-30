@@ -16,12 +16,7 @@ NAMES = [feature.value for feature in Feature]
 
 
 def _weights(**changes) -> dict:
-    data = {
-        "coefficients": {name: float(i) for i, name in enumerate(NAMES)},
-        "intercept": -1.5,
-        "strategy": 3,
-        "min_kept_score": 0.25,
-    }
+    data = {"coefficients": {name: float(i) for i, name in enumerate(NAMES)}, "intercept": -1.5, "strategy": 3, "min_kept_score": 0.25}
     data.update(changes)
     return data
 
@@ -59,10 +54,7 @@ def test_min_kept_score_null_is_off(tmp_path):
     assert ConditionalWeights.from_file(_write(tmp_path, _weights(min_kept_score=None))).min_kept_score is None
 
 
-@pytest.mark.parametrize(
-    "names",
-    [NAMES[:-1], NAMES + ["new_feature"], []],
-)
+@pytest.mark.parametrize("names", [NAMES[:-1], NAMES + ["new_feature"], []])
 def test_missing_or_unknown_feature_fails(tmp_path, names):
     with pytest.raises(ValueError):
         ConditionalWeights.from_file(_write(tmp_path, _weights(coefficients={name: 1.0 for name in names})))

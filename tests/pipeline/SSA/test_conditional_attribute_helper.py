@@ -207,12 +207,7 @@ def test_contraction_destination_clears_the_vector():
 
 
 @pytest.mark.parametrize(
-    "value, constant_count",
-    [
-        (_call(), 0),
-        (_plus(_call(), Constant(1, INT)), 1),
-        (_call(Constant(5, INT), ARGUMENT), 1),
-    ],
+    "value, constant_count", [(_call(), 0), (_plus(_call(), Constant(1, INT)), 1), (_call(Constant(5, INT), ARGUMENT), 1)]
 )
 def test_callee_is_not_a_constant(value, constant_count):
     """The function symbol of a call is not counted as a constant."""

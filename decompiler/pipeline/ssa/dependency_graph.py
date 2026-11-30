@@ -21,10 +21,7 @@ def _collect_variables(cfg: ControlFlowGraph) -> Iterator[Variable]:
 
 
 def dependency_graph_from_cfg(
-    cfg: ControlFlowGraph,
-    weights: ConditionalWeights,
-    phi_pairs: PhiPairs,
-    node_contracted_to: Dict[Variable, Variable],
+    cfg: ControlFlowGraph, weights: ConditionalWeights, phi_pairs: PhiPairs, node_contracted_to: Dict[Variable, Variable]
 ) -> Graph:
     """
     Construct the dependency graph of the given CFG, i.e. adds an edge between two variables if they depend on each other.

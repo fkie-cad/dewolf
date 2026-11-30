@@ -3,7 +3,6 @@
 from decompiler.pipeline.ssa.conditional_attribute_helper import get_phi_pairs
 from decompiler.pipeline.ssa.phi_lifting import PhiFunctionLifter
 from decompiler.pipeline.ssa.variable_classes import VariableClassSplitter
-from decompiler.structures.pseudo.expressions import GlobalVariable, VariableProvenance
 from decompiler.pipeline.ssa.variable_renaming import (
     ConditionalVariableRenamer,
     MinimalVariableRenamer,
@@ -11,6 +10,7 @@ from decompiler.pipeline.ssa.variable_renaming import (
     VariableRenamer,
 )
 from decompiler.structures.interferencegraph import InterferenceGraph
+from decompiler.structures.pseudo.expressions import GlobalVariable, VariableProvenance
 from networkx import Graph
 
 from tests.pipeline.SSA.utils_out_of_ssa_tests import *
@@ -961,11 +961,7 @@ def test_conditional_renaming_argument_keeps_its_name():
     cfg = ControlFlowGraph()
     cfg.add_node(
         BasicBlock(
-            0,
-            [
-                Assignment(a2, Constant(5, Integer.int32_t())),
-                Assignment(ListOperation([]), Call(FunctionSymbol("fun", 0), [a0, a2])),
-            ],
+            0, [Assignment(a2, Constant(5, Integer.int32_t())), Assignment(ListOperation([]), Call(FunctionSymbol("fun", 0), [a0, a2]))]
         )
     )
     task = decompiler_task(cfg, SSAOptions.conditional, [Variable("a", Integer.int32_t())])

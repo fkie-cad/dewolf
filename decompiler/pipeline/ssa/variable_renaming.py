@@ -368,12 +368,7 @@ class ConditionalVariableRenamer(VariableRenamer):
     copy-assignments are more likely to be identically than complicated computations.
     """
 
-    def __init__(
-        self,
-        task: DecompilerTask,
-        interference_graph: InterferenceGraph,
-        phi_pairs: PhiPairs,
-    ):
+    def __init__(self, task: DecompilerTask, interference_graph: InterferenceGraph, phi_pairs: PhiPairs):
         """
         :param task: The decompiler task whose variables we want to rename.
         :param interference_graph: The interference graph of the control flow graph of the task.

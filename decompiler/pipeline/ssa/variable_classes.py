@@ -11,15 +11,7 @@ import numpy as np
 from decompiler.pipeline.ssa.conditional_attribute_helper import cannot_share_name
 from decompiler.pipeline.ssa.dependency_graph import DependencyNode
 from decompiler.structures.interferencegraph import InterferenceGraph
-from networkx import (
-    Graph,
-    all_simple_edge_paths,
-    connected_components,
-    has_path,
-    minimum_cut,
-    shortest_path_length,
-    subgraph_view,
-)
+from networkx import Graph, all_simple_edge_paths, connected_components, has_path, minimum_cut, shortest_path_length, subgraph_view
 from scipy.optimize import Bounds, LinearConstraint, milp
 
 
@@ -171,11 +163,7 @@ class VariableClassSplitter:
         graph.remove_edges_from(removed_edges)
 
     def _paths_of_next_round(
-        self,
-        component_graph: Graph,
-        interfering_pairs: List[Tuple[DependencyNode, DependencyNode]],
-        next_pair_index: int,
-        diameter: int,
+        self, component_graph: Graph, interfering_pairs: List[Tuple[DependencyNode, DependencyNode]], next_pair_index: int, diameter: int
     ) -> List[List[Tuple[DependencyNode, DependencyNode]]]:
         """
         Remove up to PAIRS_PER_ROUND pairs from the given list (starting with the given index, then at random) and return their short
