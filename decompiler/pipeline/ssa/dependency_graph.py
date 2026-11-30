@@ -44,11 +44,8 @@ def dependency_graph_from_cfg(
             continue
         if weights.min_kept_score is not None:
             score = max(score, weights.min_kept_score)
-        existing_score = 0.0
         if dependency_graph.has_edge((variable_1,), (variable_2,)):
-            existing_score = dependency_graph.edges[(variable_1,), (variable_2,)]["score"]
-            # Re-add the edge instead of updating it, the position of the edge in the graph determines later orders.
-            dependency_graph.remove_edge((variable_1,), (variable_2,))
-        dependency_graph.add_edge((variable_1,), (variable_2,), score=max(score, existing_score))
+            score = max(score, dependency_graph.edges[(variable_1,), (variable_2,)]["score"])
+        dependency_graph.add_edge((variable_1,), (variable_2,), score=score)
 
     return dependency_graph
