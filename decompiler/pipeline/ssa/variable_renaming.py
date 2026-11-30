@@ -200,6 +200,30 @@ class VariableRenamer:
                 else:
                     self.renaming_map[variable] = new_variable
 
+    @staticmethod
+    def split_classes_by_type(variable_classes: Iterable[List[Variable]]) -> List[List[Variable]]:
+        """
+        Split each class of non-aliased variables with different types by type. The classes that are not split come first.
+
+        A variable of the decompiled code has one type. A class of aliased variables is not split: its variables are one memory location,
+        so they keep one name even if their types differ; they get one type (see class_type).
+        """
+        unsplit_classes = []
+        split_classes = []
+        for variable_class in variable_classes:
+            types = {variable.type for variable in variable_class}
+            if len(types) <= 1 or all(variable.is_aliased for variable in variable_class):
+                unsplit_classes.append(variable_class)
+            else:
+                for variable_type in types:
+                    split_classes.append([variable for variable in variable_class if variable.type == variable_type])
+        return unsplit_classes + split_classes
+
+    @staticmethod
+    def class_type(variable_class: Iterable[Variable]) -> Type:
+        """Return the one type of all variables of the class, the type of its variable with the lowest SSA-label."""
+        return min(variable_class, key=attrgetter("ssa_label", "name")).type
+
     def _function_argument_in(self, variable_class: Iterable[Variable]) -> Optional[Variable]:
         """Return the function argument (its entry copy) in the given class, or None. Two arguments interfere, so a class has at most one."""
         argument_set = set(self.variable_for_function_arg.values()).intersection(variable_class)
@@ -386,18 +410,11 @@ class ConditionalVariableRenamer(VariableRenamer):
         self._create_renaming_map(self._extract_classes(dependency_graph))
 
     def _extract_classes(self, dependency_graph: Graph) -> List[List[Variable]]:
-        """
-        Return the variable classes, i.e., the variables of each connected component of the dependency graph, split by type.
-
-        A variable of the decompiled code has one type, so a class must not contain two types. The split already separates variables of
-        different types, but the variables of a Relation are one node of the dependency graph and may still have different types.
-        """
-        classes = []
-        for component in connected_components(dependency_graph):
-            variables = list(chain.from_iterable(self._variables_contracted_to[node] for node in component))
-            for variable_type in {variable.type for variable in variables}:
-                classes.append([variable for variable in variables if variable.type == variable_type])
-        return classes
+        """Return the variable classes, i.e., the variables of each connected component of the dependency graph, split by type."""
+        return self.split_classes_by_type(
+            list(chain.from_iterable(self._variables_contracted_to[node] for node in component))
+            for component in connected_components(dependency_graph)
+        )
 
     def _create_renaming_map(self, classes: List[List[Variable]]) -> None:
         """Give all variables of a class the same new name, the name of a global variable or function argument if it contains one."""
@@ -416,8 +433,9 @@ class ConditionalVariableRenamer(VariableRenamer):
                     new_name = f"{new_name}__{suffix_counter}"
                     suffix_counter += 1
                 assigned_names.add(new_name)
+            class_type = self.class_type(variable_class)
             for variable in variable_class:
-                self.renaming_map[variable] = Variable(new_name, variable.type, None, variable.is_aliased, variable, variable.tags)
+                self.renaming_map[variable] = Variable(new_name, class_type, None, variable.is_aliased, variable, variable.tags)
 
     def _rename_to_global_variable(self, variable_class: List[Variable], global_variable: GlobalVariable) -> None:
         """Rename all variables of the given class to the given global variable."""

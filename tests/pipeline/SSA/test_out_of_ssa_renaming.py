@@ -972,3 +972,23 @@ def test_conditional_renaming_argument_keeps_its_name():
 
     assert renamer.renaming_map[a0].name == "a"
     assert renamer.renaming_map[a2].name != "a"
+
+
+def test_conditional_renaming_aliased_with_different_types():
+    """Aliased variables with the same name are one memory location: they get one name and one type, even if their types differ."""
+    x1, x2 = Variable("x", Integer.int32_t(), 1, is_aliased=True), Variable("x", Integer.char(), 2, is_aliased=True)
+    cfg = ControlFlowGraph()
+    cfg.add_node(
+        BasicBlock(
+            0,
+            [
+                Assignment(x1, Constant(5, Integer.int32_t())),
+                Relation(x2, x1),
+                Assignment(ListOperation([]), Call(FunctionSymbol("fun", 0), [x2])),
+            ],
+        )
+    )
+    task = decompiler_task(cfg, SSAOptions.conditional)
+    renamer = _conditional_renamer(task, InterferenceGraph(cfg))
+
+    assert renamer.renaming_map[x1] == renamer.renaming_map[x2] == Variable("x", Integer.int32_t(), is_aliased=True)
