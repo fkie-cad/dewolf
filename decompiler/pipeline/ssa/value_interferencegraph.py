@@ -21,21 +21,21 @@ def can_be_in_same_class(variable_1: Variable, variable_2: Variable) -> bool:
     The criteria are:
         - Global variables and normal variables do not get mixed.
         - Global variables in one class have to have the same name.
-        - The type of all variables in one class has to be identical.
         - The variables either have to be all aliased or all non-aliased.
         - If both variables are aliased they have to have the same name.
+        - If both variables are non-aliased they have to have the same type, because a variable of the decompiled code has one type.
+          Aliased variables with the same name are one memory location, so they belong to the same variable even if their types differ
+          (the types are less reliable than the location); their class gets one type (see VariableRenamer.class_type).
     """
     if isinstance(variable_1, GlobalVariable) and isinstance(variable_2, GlobalVariable) and (variable_1.name != variable_2.name):
         return False
     elif isinstance(variable_1, GlobalVariable) != isinstance(variable_2, GlobalVariable):
         return False
-    elif variable_1.type != variable_2.type:
-        return False
     elif variable_1.is_aliased != variable_2.is_aliased:
         return False
-    elif variable_1.is_aliased and variable_2.is_aliased and (variable_1.name != variable_2.name):
-        return False
-    return True
+    elif variable_1.is_aliased and variable_2.is_aliased:
+        return variable_1.name == variable_2.name
+    return variable_1.type == variable_2.type
 
 
 class ValueInterferenceGraph(InterferenceGraph):

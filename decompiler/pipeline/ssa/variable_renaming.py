@@ -6,8 +6,10 @@ from dataclasses import dataclass, field
 from operator import attrgetter
 from typing import DefaultDict, Dict, Iterable, Iterator, List, Optional, Set, Tuple, Union
 
-import networkx
+from decompiler.pipeline.ssa.conditional_attribute_helper import PhiPairs
+from decompiler.pipeline.ssa.conditional_weights import ConditionalWeights
 from decompiler.pipeline.ssa.dependency_graph import dependency_graph_from_cfg
+from decompiler.pipeline.ssa.variable_classes import VariableClassSplitter
 from decompiler.structures.graphs.cfg import ControlFlowGraph
 from decompiler.structures.interferencegraph import InterferenceGraph
 from decompiler.structures.pseudo.expressions import GlobalVariable, Variable
@@ -16,7 +18,7 @@ from decompiler.structures.pseudo.typing import Type
 from decompiler.task import DecompilerTask
 from decompiler.util.insertion_ordered_set import InsertionOrderedSet
 from decompiler.util.lexicographical_bfs import LexicographicalBFS
-from networkx import Graph, MultiDiGraph, connected_components
+from networkx import Graph, connected_components
 
 
 @dataclass
@@ -197,6 +199,39 @@ class VariableRenamer:
                 else:
                     self.renaming_map[variable] = new_variable
 
+    @staticmethod
+    def split_classes_by_type(variable_classes: Iterable[List[Variable]]) -> List[List[Variable]]:
+        """
+        Split each class of non-aliased variables with different types by type. The classes that are not split come first.
+
+        A variable of the decompiled code has one type. A class of aliased variables is not split: its variables are one memory location,
+        so they keep one name even if their types differ; they get one type (see class_type).
+        """
+        unsplit_classes = []
+        split_classes = []
+        for variable_class in variable_classes:
+            types = {variable.type for variable in variable_class}
+            if len(types) <= 1 or all(variable.is_aliased for variable in variable_class):
+                unsplit_classes.append(variable_class)
+            else:
+                for variable_type in types:
+                    split_classes.append([variable for variable in variable_class if variable.type == variable_type])
+        return unsplit_classes + split_classes
+
+    @staticmethod
+    def class_type(variable_class: Iterable[Variable]) -> Type:
+        """Return the one type of all variables of the class, the type of its variable with the lowest SSA-label."""
+        return min(variable_class, key=attrgetter("ssa_label", "name")).type
+
+    def _function_argument_in(self, variable_class: Iterable[Variable]) -> Optional[Variable]:
+        """Return the function argument (its entry copy) in the given class, or None. Two arguments interfere, so a class has at most one."""
+        argument_set = set(self.variable_for_function_arg.values()).intersection(variable_class)
+        if len(argument_set) > 1:
+            error_message = f"All input arguments should interfere, but the arguments in {argument_set} are in the same color class."
+            logging.error(error_message)
+            raise ValueError(error_message)
+        return argument_set.pop() if argument_set else None
+
     def _new_variable_name_for(self, variable_class: Set[Variable], counter: int) -> Tuple[Variable, int]:
         """
         This function computes the new variable name for the class (set) of input variables
@@ -205,16 +240,11 @@ class VariableRenamer:
         :param counter: The counter for the variable name.
         :return: The new variable name.
         """
-        if argument_set := set(self.variable_for_function_arg.values()).intersection(variable_class):
-            if len(argument_set) > 1:
-                error_message = f"All input arguments should interfere, but the arguments in {argument_set} are in the same color class."
-                logging.error(error_message)
-                raise ValueError(error_message)
-            argument = argument_set.pop()
-            new_variable = Variable(argument.name, argument.type)
+        if (argument := self._function_argument_in(variable_class)) is not None:
+            new_variable = Variable(argument.name, self.class_type(variable_class))
         else:
             variable, *_ = variable_class
-            new_variable = Variable(f"{self.new_variable_name}{counter}", variable.type, is_aliased=variable.is_aliased)
+            new_variable = Variable(f"{self.new_variable_name}{counter}", self.class_type(variable_class), is_aliased=variable.is_aliased)
             counter += 1
 
         return new_variable, counter
@@ -338,82 +368,86 @@ class ConditionalVariableRenamer(VariableRenamer):
     copy-assignments are more likely to be identically than complicated computations.
     """
 
-    def __init__(self, task, interference_graph: InterferenceGraph):
+    def __init__(self, task: DecompilerTask, interference_graph: InterferenceGraph, phi_pairs: PhiPairs):
         """
-        self._color_classes is a dictionary where the set of keys is the set of colors
-        and to each color we assign the set of variables of this color.
+        :param task: The decompiler task whose variables we want to rename.
+        :param interference_graph: The interference graph of the control flow graph of the task.
+        :param phi_pairs: The ordered pairs of variables that co-occurred in a phi function, see get_phi_pairs.
         """
-        super().__init__(task, interference_graph.copy())
+        super().__init__(task, interference_graph)  # contracts the variables connected by Relations into one node
+        # The linear model that scores variable pairs, the strategy of create_variable_classes and min_kept_score.
+        self.weights = ConditionalWeights.from_file(task.options.getstring("out-of-ssa-translation.conditional_weights", fallback=""))
+        self.phi_pairs = phi_pairs
+        self.task = task
         self._generate_renaming_map(task.graph)
 
-    def _generate_renaming_map(self, cfg: ControlFlowGraph):
+    def _generate_renaming_map(self, cfg: ControlFlowGraph) -> None:
         """
         Generate the renaming map for SSA variables.
 
-        This function constructs a dependency graph from the given CFG, merges contracted variables,
+        This function constructs a dependency graph from the given CFG, whose nodes are the contracted variables,
         creates variable classes, and computes new names for each variable. The process ensures that
         only variables with specific relationships can share the same name, as determined by the
         dependency graph.
 
         :param cfg: The control flow graph from which the dependency graph is derived.
         """
-        dependency_graph = dependency_graph_from_cfg(cfg)
-        dependency_graph = self.merge_contracted_variables(dependency_graph)
+        # Only the representatives remain in the contracted interference graph, the other variables keep a stale entry of their own.
+        node_contracted_to = {
+            variable: representative
+            for representative, members in self._variables_contracted_to.items()
+            if representative in self.interference_graph
+            for variable in members
+        }
+        dependency_graph = dependency_graph_from_cfg(cfg, self.weights, self.phi_pairs, node_contracted_to)
+        dependency_graph = VariableClassSplitter(self.interference_graph, self.weights.strategy).split(dependency_graph)
+        self._create_renaming_map(self._extract_classes(dependency_graph))
 
-        self.create_variable_classes(dependency_graph)
-        self.compute_new_name_for_each_variable()
+    def _extract_classes(self, dependency_graph: Graph) -> List[List[Variable]]:
+        """Return the variable classes, i.e., the variables of each connected component of the dependency graph, split by type."""
+        classes = []
+        for component in connected_components(dependency_graph):
+            variable_class = []
+            for node in component:
+                variable_class.extend(self._variables_contracted_to[node])
+            classes.append(variable_class)
+        return self.split_classes_by_type(classes)
 
-    def merge_contracted_variables(self, dependency_graph: MultiDiGraph):
-        """Merge nodes which need to be contracted from self._variables_contracted_to"""
-        mapping: dict[tuple[Variable], tuple[Variable, ...]] = {}
-        for variable in self.interference_graph.nodes():
-            contracted = tuple(self._variables_contracted_to[variable])
-            for var in contracted:
-                mapping[(var,)] = contracted
+    def _create_renaming_map(self, classes: List[List[Variable]]) -> None:
+        """
+        Give all variables of a class the same new name: the name of its global variable or function argument if it contains one,
+        otherwise the name of its variable with the lowest SSA-label, with a suffix if another class already has this name.
 
-        return networkx.relabel_nodes(dependency_graph, mapping)
-
-    def create_variable_classes(self, dependency_graph: MultiDiGraph):
-        """Create the variable classes based on the given dependency graph."""
-        while True:
-            merged_edges: dict[frozenset[tuple[Variable, ...]], float] = defaultdict(lambda: 0)
-            for u, v, score in dependency_graph.edges(data="score"):
-                if u != v:
-                    merged_edges[frozenset([u, v])] += score
-
-            for (u, v), _ in sorted(merged_edges.items(), key=lambda edge: edge[1], reverse=True):
-                if u == v:  # self loop
-                    continue
-                if not self._variables_can_have_same_name(u, v):
-                    continue
-
-                break
+        The names of the global variables and function arguments are reserved, so no other class gets them.
+        """
+        suffix_counter = 0
+        assigned_names = set(self.variable_for_function_arg)
+        assigned_names.update(
+            variable.name for variable_class in classes for variable in variable_class if isinstance(variable, GlobalVariable)
+        )
+        for variable_class in classes:
+            if (global_name := self._global_name_of(variable_class)) is not None:
+                new_name = global_name
+            elif (argument := self._function_argument_in(variable_class)) is not None:
+                new_name = argument.name
             else:
-                # We didn't find any remaining nodes to contract, break outer loop
-                break
+                new_name = min(variable_class, key=attrgetter("ssa_label", "name")).name
+                while new_name in assigned_names:
+                    new_name = f"{new_name}__{suffix_counter}"
+                    suffix_counter += 1
+                assigned_names.add(new_name)
+            class_type = self.class_type(variable_class)
+            for variable in variable_class:
+                renamed_variable = variable.copy(name=new_name, vartype=class_type, ssa_name=variable)
+                renamed_variable.ssa_label = None  # copy keeps the SSA-label if None is given
+                self.renaming_map[variable] = renamed_variable
 
-            networkx.relabel_nodes(dependency_graph, {u: (*u, *v), v: (*u, *v)}, copy=False)
-
-        self._variable_classes_handler = VariableClassesHandler(defaultdict(set))
-        for i, vars in enumerate(dependency_graph.nodes):
-            for var in vars:
-                self._variable_classes_handler.add_variable_to_class(var, i)
-
-    def _variables_can_have_same_name(self, source: tuple[Variable, ...], sink: tuple[Variable, ...]) -> bool:
-        """
-        Two sets of variables can have the same name, if they have the same type, are both aliased or both non-aliased variables, and if they
-        do not interfere.
-
-        :param source: The potential source vertex.
-        :param sink: The potential sink vertex
-        :return: True, if the given sets of variables can have the same name, and false otherwise.
-        """
-        if (
-            self.interference_graph.are_interfering(*(source + sink))
-            or source[0].type != sink[0].type
-            or source[0].is_aliased != sink[0].is_aliased
-        ):
-            return False
-        if source[0].is_aliased and sink[0].is_aliased and source[0].name != sink[0].name:
-            return False
-        return True
+    @staticmethod
+    def _global_name_of(variable_class: List[Variable]) -> Optional[str]:
+        """Return the name of the global variable of the class, or None. A class contains either one global variable or none."""
+        global_names = {variable.name for variable in variable_class if isinstance(variable, GlobalVariable)}
+        if not global_names:
+            return None
+        if len(global_names) > 1 or not all(isinstance(variable, GlobalVariable) for variable in variable_class):
+            raise ValueError(f"The variable class {variable_class} contains several global variables or global and other variables.")
+        return global_names.pop()

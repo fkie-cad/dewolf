@@ -7,6 +7,7 @@ from enum import Enum
 from typing import Callable, DefaultDict, List
 
 from decompiler.pipeline.ssa.boissinot import Boissinot
+from decompiler.pipeline.ssa.conditional_attribute_helper import get_phi_pairs
 from decompiler.pipeline.ssa.phi_cleaner import PhiFunctionCleaner
 from decompiler.pipeline.ssa.phi_dependency_resolver import PhiDependencyResolver
 from decompiler.pipeline.ssa.phi_lifting import PhiFunctionLifter
@@ -86,7 +87,6 @@ class OutOfSsaTranslation(PipelineStage):
         """Execute the PipelineStage on the current ControlFlowGraph."""
         self._setup(task)
         self._out_of_ssa()
-        pass
 
     def _init_phi_functions_of_block(self) -> None:
         """This function initializes the dictionary that maps to each basic block the list of its Phi-instructions."""
@@ -163,12 +163,14 @@ class OutOfSsaTranslation(PipelineStage):
         This is a more advanced algorithm for out of SSA:
             - We first remove the circular dependency of the Phi-functions
             - Then, we remove the Phi-functions by lifting them to their predecessor basic blocks.
-            - Afterwards, we rename the variables by considering their dependency on each other.
+            - Afterwards, we rename the variables by considering their dependency on each other, scored with the weights
+              given by the option conditional_weights (see ConditionalVariableRenamer).
         """
+        phi_pairs = get_phi_pairs(self.task.graph)  # before the lifting removes the Phi-functions
         PhiDependencyResolver(self._phi_functions_of).resolve()
         self.interference_graph = InterferenceGraph(self.task.graph, self.task.function_parameters)
         PhiFunctionLifter(self.task.graph, self.interference_graph, self._phi_functions_of).lift()
-        ConditionalVariableRenamer(self.task, self.interference_graph).rename()
+        ConditionalVariableRenamer(self.task, self.interference_graph, phi_pairs).rename()
 
     def _sreedhar_out_of_ssa(self) -> None:
         """

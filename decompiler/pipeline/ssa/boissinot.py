@@ -40,7 +40,7 @@ class BoissinotVariableRenamer(VariableRenamer):
 
     def _generate_renaming_map(self) -> None:
         """Choose a name for every variable class and store the replacement of each variable in the renaming map."""
-        self._split_classes_with_different_types()
+        self.variable_classes = self.split_classes_by_type(self.variable_classes)
 
         # parameter classes first, so they keep the parameter name
         for variable_class in sorted(self.variable_classes, key=lambda c: not any(v in self.function_arg_for_variable for v in c)):
@@ -54,23 +54,6 @@ class BoissinotVariableRenamer(VariableRenamer):
             else:
                 raise ValueError("Found a class containing globals and ordinary variables")
 
-    def _split_classes_with_different_types(self) -> None:
-        """
-        Split classes with variables of different types into separate classes by their type.
-
-        This shouldn't occur, but in rare cases it sadly does. The new classes are appended at the end.
-        """
-        unsplit_classes = []
-        split_classes = []
-        for variable_class in self.variable_classes:
-            types = set(variable.type for variable in variable_class)
-            if len(types) <= 1:
-                unsplit_classes.append(variable_class)
-            else:
-                for variable_type in types:
-                    split_classes.append([variable for variable in variable_class if variable.type == variable_type])
-        self.variable_classes = unsplit_classes + split_classes
-
     def _rename_class_without_globals(self, variable_class: List[Variable]) -> None:
         """Rename the variables of a class that has no global variables."""
         function_arguments = [variable for variable in variable_class if variable in self.function_arg_for_variable]
@@ -83,8 +66,9 @@ class BoissinotVariableRenamer(VariableRenamer):
         else:
             return
 
+        class_type = self.class_type(variable_class)
         for variable in variable_class:
-            self.renaming_map[variable] = Variable(new_name, variable.type, None, variable.is_aliased, variable, variable.tags)
+            self.renaming_map[variable] = Variable(new_name, class_type, None, variable.is_aliased, variable, variable.tags)
 
     def _choose_name_of_ordinary_class(self, variable_class: List[Variable]) -> str:
         """
@@ -98,9 +82,10 @@ class BoissinotVariableRenamer(VariableRenamer):
     def _rename_class_of_globals(self, variable_class: List[Variable]) -> None:
         """Rename the variables of a class that only has global variables."""
         new_name = self._get_unused_name(variable_class[0].name)
+        class_type = self.class_type(variable_class)
         for variable in variable_class:
             self.renaming_map[variable] = GlobalVariable(
-                new_name, variable.type, variable.initial_value, None, variable.is_aliased, variable, variable.is_constant, variable.tags
+                new_name, class_type, variable.initial_value, None, variable.is_aliased, variable, variable.is_constant, variable.tags
             )
 
     def _get_unused_name(self, name: str) -> str:
@@ -127,8 +112,8 @@ class Boissinot:
         - The weight of a copy is the loop nesting depth of its block, a static estimate of the block frequency (the
           paper uses profile information and reports similar results for static estimates).
         - Two classes are only merged if they do not mix global and other variables, all their global variables have
-          the same name, all variables have the same type, they do not mix aliased and non-aliased variables, and all
-          aliased variables have the same name (see can_be_in_same_class). These constraints are needed so
+          the same name, all non-aliased variables have the same type, they do not mix aliased and non-aliased variables, and
+          all aliased variables have the same name (see can_be_in_same_class). These constraints are needed so
           that a variable of the decompiled code has one type and one memory location; they only prevent merges.
         - Variables connected by a Relation always get the same name.
         - The class of a function parameter gets the parameter name. A function parameter is the copy of its name with SSA-label 0,
