@@ -386,29 +386,36 @@ class ConditionalVariableRenamer(VariableRenamer):
         self._create_renaming_map(self._extract_classes(dependency_graph))
 
     def _extract_classes(self, dependency_graph: Graph) -> List[List[Variable]]:
-        """Return the variable classes, i.e., the variables of each connected component of the dependency graph."""
+        """
+        Return the variable classes, i.e., the variables of each connected component of the dependency graph, split by type.
+
+        A variable of the decompiled code has one type, so a class must not contain two types. The split already separates variables of
+        different types, but the variables of a Relation are one node of the dependency graph and may still have different types.
+        """
         classes = []
         for component in connected_components(dependency_graph):
             variables = list(chain.from_iterable(self._variables_contracted_to[node] for node in component))
-            if len({variable.type for variable in variables}) > 1:
-                raise ValueError(f"The variable class {variables} contains variables of different types.")
-            classes.append(variables)
+            for variable_type in {variable.type for variable in variables}:
+                classes.append([variable for variable in variables if variable.type == variable_type])
         return classes
 
     def _create_renaming_map(self, classes: List[List[Variable]]) -> None:
         """Give all variables of a class the same new name, the name of a global variable or function argument if it contains one."""
         suffix_counter = 0
-        assigned_names = set()
+        assigned_names = set(self.variable_for_function_arg)  # reserved for the classes of the function arguments
         for variable_class in classes:
             global_variables = [variable for variable in variable_class if isinstance(variable, GlobalVariable)]
             if global_variables:
                 self._rename_to_global_variable(variable_class, min(global_variables, key=attrgetter("ssa_label", "name")))
                 continue
-            new_name = self._class_name(variable_class)
-            while new_name in assigned_names:
-                new_name = f"{new_name}__{suffix_counter}"
-                suffix_counter += 1
-            assigned_names.add(new_name)
+            if (argument := self._function_argument_in(variable_class)) is not None:
+                new_name = argument.name
+            else:
+                new_name = min(variable_class, key=attrgetter("ssa_label", "name")).name
+                while new_name in assigned_names:
+                    new_name = f"{new_name}__{suffix_counter}"
+                    suffix_counter += 1
+                assigned_names.add(new_name)
             for variable in variable_class:
                 self.renaming_map[variable] = Variable(new_name, variable.type, None, variable.is_aliased, variable, variable.tags)
 
@@ -426,11 +433,3 @@ class ConditionalVariableRenamer(VariableRenamer):
                 global_variable.tags,
             )
 
-    def _class_name(self, variable_class: List[Variable]) -> str:
-        """
-        Return the name of the function argument in the class if there is one, otherwise the name of the variable with the lowest SSA-label.
-
-        The minimum (and not the first variable) makes the name independent of the iteration order of the component, a set.
-        """
-        argument = self._function_argument_in(variable_class)
-        return min(variable_class, key=attrgetter("ssa_label", "name")).name if argument is None else argument.name

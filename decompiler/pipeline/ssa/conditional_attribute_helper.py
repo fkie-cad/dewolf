@@ -9,10 +9,11 @@ from enum import Enum
 from itertools import combinations, permutations, product
 from typing import DefaultDict, Dict, FrozenSet, Iterator, List, NamedTuple, Optional, Set, Tuple
 
+from decompiler.pipeline.ssa.value_interferencegraph import can_be_in_same_class
 from decompiler.structures.graphs.basicblock import BasicBlock
 from decompiler.structures.graphs.cfg import ControlFlowGraph
 from decompiler.structures.interferencegraph import InterferenceGraph
-from decompiler.structures.pseudo.expressions import Constant, Expression, FunctionSymbol, GlobalVariable, Variable
+from decompiler.structures.pseudo.expressions import Constant, Expression, FunctionSymbol, Variable
 from decompiler.structures.pseudo.instructions import Assignment, Phi
 from decompiler.structures.pseudo.operations import Call, Operation, OperationType, UnaryOperation
 
@@ -78,17 +79,7 @@ def cannot_share_name(interference_graph: InterferenceGraph, variable_1: Variabl
     """
     if variable_1.type is None or variable_2.type is None:
         raise Exception("Encountered a None type variable in the SSA-Stage!")
-    if interference_graph.are_interfering(variable_1, variable_2):
-        return True
-    if (variable_1.is_aliased != variable_2.is_aliased) or (
-        variable_1.is_aliased and variable_2.is_aliased and variable_1.name != variable_2.name
-    ):
-        return True
-    if isinstance(variable_1, GlobalVariable) != isinstance(variable_2, GlobalVariable) or (
-        isinstance(variable_1, GlobalVariable) and isinstance(variable_2, GlobalVariable) and variable_1.name != variable_2.name
-    ):
-        return True
-    return variable_1.type != variable_2.type  # The renamer only merges variables of identical type
+    return interference_graph.are_interfering(variable_1, variable_2) or not can_be_in_same_class(variable_1, variable_2)
 
 
 def get_phi_pairs(cfg: ControlFlowGraph) -> PhiPairs:

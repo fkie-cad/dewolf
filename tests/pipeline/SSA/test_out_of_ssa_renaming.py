@@ -952,3 +952,23 @@ def test_conditional_lp_in_rounds_keeps_last_solution():
 
     assert not graph.has_edge(nodes[0], nodes[1])
     assert graph.number_of_edges() == 10
+
+
+def test_conditional_renaming_argument_keeps_its_name():
+    """The class of a function argument gets the argument name, even if another class (here a#2) would also be called a."""
+    a0, a2 = Variable("a", Integer.int32_t(), 0), Variable("a", Integer.int32_t(), 2)
+    cfg = ControlFlowGraph()
+    cfg.add_node(
+        BasicBlock(
+            0,
+            [
+                Assignment(a2, Constant(5, Integer.int32_t())),
+                Assignment(ListOperation([]), Call(FunctionSymbol("fun", 0), [a0, a2])),
+            ],
+        )
+    )
+    task = decompiler_task(cfg, SSAOptions.conditional, [Variable("a", Integer.int32_t())])
+    renamer = _conditional_renamer(task, InterferenceGraph(cfg, task.function_parameters))
+
+    assert renamer.renaming_map[a0].name == "a"
+    assert renamer.renaming_map[a2].name != "a"
