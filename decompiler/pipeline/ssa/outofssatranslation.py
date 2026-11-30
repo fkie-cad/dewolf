@@ -168,7 +168,7 @@ class OutOfSsaTranslation(PipelineStage):
         """
         phi_pairs = get_phi_pairs(self.task.graph)  # before the lifting removes the Phi-functions
         PhiDependencyResolver(self._phi_functions_of).resolve()
-        self.interference_graph = InterferenceGraph(self.task.graph)
+        self.interference_graph = InterferenceGraph(self.task.graph, self.task.function_parameters)
         PhiFunctionLifter(self.task.graph, self.interference_graph, self._phi_functions_of).lift()
         ConditionalVariableRenamer(self.task, self.interference_graph, phi_pairs).rename()
 
