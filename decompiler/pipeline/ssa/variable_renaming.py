@@ -188,16 +188,24 @@ class VariableRenamer:
         This function computes the new variable name for each color class.
         """
         counter: int = 0
+        type_of_global = self._type_of_each_global()
         for variable_class in self._variable_classes_handler.variable_class.values():
             new_variable, counter = self._new_variable_name_for(variable_class, counter)
             for variable in variable_class:
                 if isinstance(variable, GlobalVariable):
                     # do not rename global variables - retain their symbols where present.
-                    tmp = variable.copy()
-                    tmp.ssa_label = None
-                    self.renaming_map[variable] = tmp
+                    self.renaming_map[variable] = self.renamed_copy(variable, variable.name, type_of_global[variable.name])
                 else:
-                    self.renaming_map[variable] = new_variable
+                    self.renaming_map[variable] = self.renamed_copy(variable, new_variable.name, new_variable.type)
+
+    def _type_of_each_global(self) -> Dict[str, Type]:
+        """Return for each global name one type: all its variables are one memory location, so they are one variable of the decompiled code."""
+        globals_of_name: DefaultDict[str, List[Variable]] = defaultdict(list)
+        for variable_class in self._variable_classes_handler.variable_class.values():
+            for variable in variable_class:
+                if isinstance(variable, GlobalVariable):
+                    globals_of_name[variable.name].append(variable)
+        return {name: self.class_type(variables) for name, variables in globals_of_name.items()}
 
     @staticmethod
     def split_classes_by_type(variable_classes: Iterable[List[Variable]]) -> List[List[Variable]]:
@@ -222,6 +230,26 @@ class VariableRenamer:
     def class_type(variable_class: Iterable[Variable]) -> Type:
         """Return the one type of all variables of the class, the type of its variable with the lowest SSA-label."""
         return min(variable_class, key=attrgetter("ssa_label", "name")).type
+
+    @staticmethod
+    def renamed_copy(variable: Variable, name: str, vartype: Type) -> Variable:
+        """
+        Return the variable renamed to the given name and type, without SSA-label. It keeps its own kind (e.g., global), tags and
+        provenance, so the information where the renamed variable comes from is not lost.
+        """
+        renamed_variable = variable.copy(name=name, vartype=vartype, ssa_name=variable)
+        renamed_variable.ssa_label = None  # copy keeps the SSA-label if None is given
+        return renamed_variable
+
+    @staticmethod
+    def _global_name_of(variable_class: List[Variable]) -> Optional[str]:
+        """Return the name of the global variable of the class, or None. A class contains either one global variable or none."""
+        global_names = {variable.name for variable in variable_class if isinstance(variable, GlobalVariable)}
+        if not global_names:
+            return None
+        if len(global_names) > 1 or not all(isinstance(variable, GlobalVariable) for variable in variable_class):
+            raise ValueError(f"The variable class {variable_class} contains several global variables or global and other variables.")
+        return global_names.pop()
 
     def _function_argument_in(self, variable_class: Iterable[Variable]) -> Optional[Variable]:
         """Return the function argument (its entry copy) in the given class, or None. Two arguments interfere, so a class has at most one."""
@@ -438,16 +466,4 @@ class ConditionalVariableRenamer(VariableRenamer):
                 assigned_names.add(new_name)
             class_type = self.class_type(variable_class)
             for variable in variable_class:
-                renamed_variable = variable.copy(name=new_name, vartype=class_type, ssa_name=variable)
-                renamed_variable.ssa_label = None  # copy keeps the SSA-label if None is given
-                self.renaming_map[variable] = renamed_variable
-
-    @staticmethod
-    def _global_name_of(variable_class: List[Variable]) -> Optional[str]:
-        """Return the name of the global variable of the class, or None. A class contains either one global variable or none."""
-        global_names = {variable.name for variable in variable_class if isinstance(variable, GlobalVariable)}
-        if not global_names:
-            return None
-        if len(global_names) > 1 or not all(isinstance(variable, GlobalVariable) for variable in variable_class):
-            raise ValueError(f"The variable class {variable_class} contains several global variables or global and other variables.")
-        return global_names.pop()
+                self.renaming_map[variable] = self.renamed_copy(variable, new_name, class_type)

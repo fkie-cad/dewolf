@@ -1,7 +1,7 @@
 """Regression tests for the Sreedhar out-of-SSA translation."""
 
 from decompiler.pipeline.ssa.outofssatranslation import OutOfSsaTranslation, SSAOptions
-from decompiler.pipeline.ssa.sreedhar_out_of_ssa import SreedharOutOfSSA
+from decompiler.pipeline.ssa.sreedhar_out_of_ssa import NameHandler, PhiCongruenceClass, PhiCongruenceMap, SreedharOutOfSSA
 from decompiler.structures.graphs.branches import FalseCase, TrueCase, UnconditionalEdge
 from decompiler.structures.graphs.cfg import BasicBlock, ControlFlowGraph
 from decompiler.structures.pseudo import (
@@ -10,11 +10,13 @@ from decompiler.structures.pseudo import (
     Branch,
     Condition,
     Constant,
+    GlobalVariable,
     Integer,
     OperationType,
     Phi,
     Return,
     Variable,
+    VariableProvenance,
 )
 
 from tests.pipeline.SSA.utils_out_of_ssa_tests import decompiler_task
@@ -221,3 +223,32 @@ def test_unused_parameter_interferes_with_other_parameters():
     assert sreedhar._interference_graph.are_interfering(_var("v", 0), _var("u", 0))
     assert not sreedhar._interference_graph.are_interfering(_var("v", 3), _var("u", 0))
     assert sreedhar._func_args == {"v": _var("v", 0), "u": _var("u", 0)}
+
+
+def test_classes_of_different_types_are_not_merged():
+    """A variable of the decompiled code has one type, so two classes of non-aliased variables with different types are not merged."""
+    task, _ = _task_with_unused_parameter()
+    sreedhar = SreedharOutOfSSA(task)
+    int_class = PhiCongruenceClass([_var("x", 1)])
+    other_int_class = PhiCongruenceClass([_var("y", 1)])
+    char_class = PhiCongruenceClass([Variable("z", Integer.char(), ssa_label=1)])
+
+    assert sreedhar._can_merge_classes(int_class, other_int_class)
+    assert not sreedhar._can_merge_classes(int_class, char_class)
+
+
+def test_renaming_keeps_global_name_and_provenance():
+    """A global class keeps the global name, even if another class wants it. Every renamed variable keeps its own provenance."""
+    provenance = VariableProvenance("StackVariableSourceType", -8)
+    local_g = Variable("g", INT, ssa_label=1, provenance=provenance)
+    g1 = GlobalVariable("g", INT, Constant(0, INT), ssa_label=1)
+    congruence_map = PhiCongruenceMap(set())
+    for variable in (local_g, g1):
+        congruence_map.create_class(variable)
+
+    renaming_map = congruence_map.generate_renaming_map(NameHandler(), [])
+
+    assert renaming_map[g1].name == "g"
+    assert isinstance(renaming_map[g1], GlobalVariable)
+    assert renaming_map[local_g].name != "g"
+    assert renaming_map[local_g].provenance is provenance

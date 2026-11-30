@@ -1,5 +1,6 @@
 """Pytest for renaming SSA-variables to non-SSA-variables."""
 
+from decompiler.pipeline.ssa.boissinot import BoissinotVariableRenamer
 from decompiler.pipeline.ssa.conditional_attribute_helper import get_phi_pairs
 from decompiler.pipeline.ssa.phi_lifting import PhiFunctionLifter
 from decompiler.pipeline.ssa.variable_classes import VariableClassSplitter
@@ -1017,3 +1018,41 @@ def test_conditional_renaming_keeps_provenance_of_renamed_variable():
     assert renamer.renaming_map[x1].provenance == provenance_1
     assert renamer.renaming_map[g1].provenance == provenance_1
     assert renamer.renaming_map[g2].provenance is None  # not the provenance of g1, the global the class is renamed to
+
+
+def test_boissinot_renaming_global_keeps_its_name_and_provenance():
+    """
+    A global variable keeps its name, even if a class of other variables with the same name is renamed first. Every renamed variable
+    keeps its own provenance.
+    """
+    provenance = VariableProvenance("StackVariableSourceType", -8)
+    local_g = Variable("g", Integer.int32_t(), 1, provenance=provenance)
+    g1 = GlobalVariable("g", Integer.int32_t(), Constant(0, Integer.int32_t()), 1)
+    g2 = GlobalVariable("g", Integer.int32_t(), Constant(0, Integer.int32_t()), 2)
+    cfg = ControlFlowGraph()
+    cfg.add_node(BasicBlock(0, [Assignment(local_g, Constant(5, Integer.int32_t())), Assignment(g2, g1), Return([local_g])]))
+    task = decompiler_task(cfg, SSAOptions.boissinot)
+
+    renamer = BoissinotVariableRenamer(task, InterferenceGraph(cfg), [[local_g], [g1, g2]])
+
+    assert renamer.renaming_map[g1].name == renamer.renaming_map[g2].name == "g"
+    assert isinstance(renamer.renaming_map[g1], GlobalVariable)
+    assert renamer.renaming_map[local_g].name != "g"
+    assert renamer.renaming_map[local_g].provenance is provenance
+    assert renamer.renaming_map[g1].provenance is None
+
+
+def test_minimal_renaming_gives_a_global_one_type_and_keeps_provenance():
+    """All variables of a global are one memory location, so they get one type (of the lowest SSA-label) and keep their provenance."""
+    provenance = VariableProvenance("StackVariableSourceType", -8)
+    g1 = GlobalVariable("g", Integer.int32_t(), Constant(0, Integer.int32_t()), 1)
+    g2 = GlobalVariable("g", Integer.char(), Constant(0, Integer.char()), 2, provenance=provenance)
+    cfg = ControlFlowGraph()
+    cfg.add_node(BasicBlock(0, [Assignment(g2, Constant(5, Integer.char())), Return([g1, g2])]))
+    task = decompiler_task(cfg, SSAOptions.minimization)
+
+    renamer = MinimalVariableRenamer(task, InterferenceGraph(cfg))
+
+    assert renamer.renaming_map[g1].type == renamer.renaming_map[g2].type == Integer.int32_t()
+    assert renamer.renaming_map[g2].provenance is provenance
+    assert renamer.renaming_map[g1].provenance is None
