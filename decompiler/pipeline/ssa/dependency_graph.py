@@ -1,6 +1,6 @@
 """Module for constructing the weighted dependency graph of the conditional out-of-SSA renaming."""
 
-from typing import Iterator, Tuple
+from typing import Dict, Iterator, Tuple
 
 from decompiler.pipeline.ssa.conditional_attribute_helper import ConditionalAttributeHelper, PhiPairs
 from decompiler.pipeline.ssa.conditional_weights import ConditionalWeights
@@ -24,6 +24,7 @@ def dependency_graph_from_cfg(
     cfg: ControlFlowGraph,
     weights: ConditionalWeights,
     phi_pairs: PhiPairs,
+    contracted_node_of: Dict[Variable, DependencyNode],
 ) -> Graph:
     """
     Construct the dependency graph of the given CFG, i.e. adds an edge between two variables if they depend on each other.
@@ -32,10 +33,12 @@ def dependency_graph_from_cfg(
     Pairs with score <= 0 get no edge. Pairs that may not share a name are separated later (create_variable_classes).
     Kept scores are raised to at least weights.min_kept_score (None: no lower bound). If a pair occurs several times, its edge keeps
     the highest score.
+    The nodes are the contracted variables, i.e., the variables connected by Relations are one node (contracted_node_of); a variable
+    that is not contracted is a node of its own.
     """
     dependency_graph = Graph()
     for variable in _collect_variables(cfg):
-        dependency_graph.add_node((variable,))
+        dependency_graph.add_node(contracted_node_of.get(variable, (variable,)))
 
     helper = ConditionalAttributeHelper(phi_pairs)
     for (variable_1, variable_2), vector in helper.iter_edge_data(cfg):
@@ -44,8 +47,9 @@ def dependency_graph_from_cfg(
             continue
         if weights.min_kept_score is not None:
             score = max(score, weights.min_kept_score)
-        if dependency_graph.has_edge((variable_1,), (variable_2,)):
-            score = max(score, dependency_graph.edges[(variable_1,), (variable_2,)]["score"])
-        dependency_graph.add_edge((variable_1,), (variable_2,), score=score)
+        node_1, node_2 = contracted_node_of.get(variable_1, (variable_1,)), contracted_node_of.get(variable_2, (variable_2,))
+        if dependency_graph.has_edge(node_1, node_2):
+            score = max(score, dependency_graph.edges[node_1, node_2]["score"])
+        dependency_graph.add_edge(node_1, node_2, score=score)
 
     return dependency_graph

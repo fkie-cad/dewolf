@@ -356,8 +356,6 @@ class ConditionalVariableRenamer(VariableRenamer):
     copy-assignments are more likely to be identically than complicated computations.
     """
 
-    # Score of the edges between variables connected by a Relation, so that they are (almost) never separated.
-    RELATION_SCORE = 2**40
     # Strategies 2 and 3 only consider paths up to this length (relative to the approximate diameter) in the LP.
     PATH_LENGTH_FACTOR = 0.1
     PATH_LENGTH_OFFSET = 4
@@ -377,12 +375,10 @@ class ConditionalVariableRenamer(VariableRenamer):
         :param interference_graph: The interference graph of the control flow graph of the task.
         :param phi_pairs: The ordered pairs of variables that co-occurred in a phi function, see get_phi_pairs.
         """
-        super().__init__(task, interference_graph.copy())
+        super().__init__(task, interference_graph)  # contracts the variables connected by Relations into one node
         # The linear model that scores variable pairs, the strategy of create_variable_classes and min_kept_score.
         self.weights = ConditionalWeights.from_file(task.options.getstring("out-of-ssa-translation.conditional_weights", fallback=""))
         self.phi_pairs = phi_pairs
-        # The renamer works on the given, uncontracted graph (the base class contracted a copy).
-        self.interference_graph = interference_graph
         self.task = task
         self._generate_renaming_map(task.graph)
 
@@ -390,27 +386,23 @@ class ConditionalVariableRenamer(VariableRenamer):
         """
         Generate the renaming map for SSA variables.
 
-        This function constructs a dependency graph from the given CFG, merges contracted variables,
+        This function constructs a dependency graph from the given CFG, whose nodes are the contracted variables,
         creates variable classes, and computes new names for each variable. The process ensures that
         only variables with specific relationships can share the same name, as determined by the
         dependency graph.
 
         :param cfg: The control flow graph from which the dependency graph is derived.
         """
-        dependency_graph = dependency_graph_from_cfg(cfg, self.weights, self.phi_pairs)
-        dependency_graph = self.merge_contracted_variables(dependency_graph)
+        # Only the representatives remain in the contracted interference graph, the other variables keep a stale entry of their own.
+        contracted_node_of = {
+            variable: tuple(members)
+            for representative, members in self._variables_contracted_to.items()
+            if representative in self.interference_graph
+            for variable in members
+        }
+        dependency_graph = dependency_graph_from_cfg(cfg, self.weights, self.phi_pairs, contracted_node_of)
         dependency_graph = self.create_variable_classes(dependency_graph)
         self._create_renaming_map(self._extract_classes(dependency_graph))
-
-    def merge_contracted_variables(self, dependency_graph: Graph) -> Graph:
-        """Pseudo-contract the variables connected by a Relation, i.e., connect them by an edge that is (almost) never cut."""
-        for instruction in self.cfg.instructions:
-            if isinstance(instruction, Relation) and instruction.destination != instruction.value:
-                score = self.RELATION_SCORE
-                if dependency_graph.has_edge((instruction.destination,), (instruction.value,)):
-                    score = max(score, dependency_graph.edges[(instruction.destination,), (instruction.value,)]["score"])
-                dependency_graph.add_edge((instruction.destination,), (instruction.value,), score=score)
-        return dependency_graph
 
     def create_variable_classes(self, dependency_graph: Graph) -> Graph:
         """
@@ -545,7 +537,7 @@ class ConditionalVariableRenamer(VariableRenamer):
         """
         Strategy 4: agglomerative merging.
 
-        Starting from singletons, merge along the edges in order of decreasing score (relations first, they carry the huge relation score)
+        Starting from singletons, merge along the edges in order of decreasing score
         whenever the two current classes contain no pair that must be separated. Returns a forest whose components are the classes.
         """
         graph = self._copy_without_self_loops(dependency_graph)
