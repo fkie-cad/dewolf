@@ -3,7 +3,6 @@
 import logging
 from collections import defaultdict
 from dataclasses import dataclass, field
-from itertools import chain
 from operator import attrgetter
 from typing import DefaultDict, Dict, Iterable, Iterator, List, Optional, Set, Tuple, Union
 
@@ -242,10 +241,10 @@ class VariableRenamer:
         :return: The new variable name.
         """
         if (argument := self._function_argument_in(variable_class)) is not None:
-            new_variable = Variable(argument.name, argument.type)
+            new_variable = Variable(argument.name, self.class_type(variable_class))
         else:
             variable, *_ = variable_class
-            new_variable = Variable(f"{self.new_variable_name}{counter}", variable.type, is_aliased=variable.is_aliased)
+            new_variable = Variable(f"{self.new_variable_name}{counter}", self.class_type(variable_class), is_aliased=variable.is_aliased)
             counter += 1
 
         return new_variable, counter
@@ -411,10 +410,13 @@ class ConditionalVariableRenamer(VariableRenamer):
 
     def _extract_classes(self, dependency_graph: Graph) -> List[List[Variable]]:
         """Return the variable classes, i.e., the variables of each connected component of the dependency graph, split by type."""
-        return self.split_classes_by_type(
-            list(chain.from_iterable(self._variables_contracted_to[node] for node in component))
-            for component in connected_components(dependency_graph)
-        )
+        classes = []
+        for component in connected_components(dependency_graph):
+            variable_class = []
+            for node in component:
+                variable_class.extend(self._variables_contracted_to[node])
+            classes.append(variable_class)
+        return self.split_classes_by_type(classes)
 
     def _create_renaming_map(self, classes: List[List[Variable]]) -> None:
         """Give all variables of a class the same new name, the name of a global variable or function argument if it contains one."""
