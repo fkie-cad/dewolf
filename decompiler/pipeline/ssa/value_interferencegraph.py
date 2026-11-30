@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from itertools import combinations
-from typing import Dict, Iterator, Set
+from typing import Dict, Iterator, List, Optional, Set
 
 from decompiler.structures.graphs.basicblock import BasicBlock
 from decompiler.structures.graphs.cfg import ControlFlowGraph
@@ -46,16 +46,17 @@ class ValueInterferenceGraph(InterferenceGraph):
     (see can_be_in_same_class), despite possible live range interference.
     """
 
-    def __init__(self, cfg: ControlFlowGraph = None):  # type: ignore
+    def __init__(self, cfg: ControlFlowGraph = None, function_parameters: Optional[List[Variable]] = None):  # type: ignore
         """
         Initialize the Interference Graph given a control flow graph. Inserts edges between all variables interfering by our definition of
         interference (see function can_be_in_same_class).
 
         :param cfg: The control flow graph whose interference graph we want to construct.
+        :param function_parameters: The function parameters, whose entry copies (label 0) are defined at function entry.
         """
         self._value_classes: Dict[Variable, Variable] = dict()
-        self._build_variable_classes(cfg)
-        super().__init__(cfg)
+        self._build_variable_classes(cfg, function_parameters or [])
+        super().__init__(cfg, function_parameters)
 
     def _is_copy_assignment(self, instruction: Instruction) -> bool:
         """Returns True if the instruction is an assignment between two variables."""
@@ -72,15 +73,19 @@ class ValueInterferenceGraph(InterferenceGraph):
                 if isinstance(subexpression, Variable):
                     yield subexpression
 
-    def _build_variable_classes(self, cfg: ControlFlowGraph) -> None:
+    def _build_variable_classes(self, cfg: ControlFlowGraph, function_parameters: List[Variable]) -> None:
         """
         Build a value class for every variable.
 
         If there is a copy assignment, the variables have the same value at that point and therefore do not interfere, despite possible
         live range interference. For two variables to be in the same value class, can_be_in_same_class has to return True.
+        The entry copy (label 0) of each function parameter, used or not, is defined at function entry and has its own value.
         """
         for variable in self._collect_variables(cfg):
             self._value_classes[variable] = variable
+        for parameter in function_parameters:
+            entry_copy = parameter.copy(ssa_label=0)
+            self._value_classes.setdefault(entry_copy, entry_copy)
 
         basic_block: BasicBlock
         for basic_block in topological_sort(cfg.dominator_tree._graph):  # type: ignore

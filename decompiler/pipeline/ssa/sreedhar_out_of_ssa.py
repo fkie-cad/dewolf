@@ -168,7 +168,7 @@ class PhiCongruenceMap:
             return _KIND_GLOBAL
         if variable.is_aliased:
             return _KIND_ALIASED
-        if variable.name in self._function_arg_names:
+        if variable.name in self._function_arg_names and variable.ssa_label == 0:
             return _KIND_FUNC_ARG
 
         tags = variable.tags
@@ -338,7 +338,9 @@ class SreedharOutOfSSA:
            branch are added to the live-out set of the block.
         c) A Phi argument from the function entry (origin block None) gets a new entry block before the root, where its copy is placed.
         d) Relations, global and aliased variables and function parameters restrict which congruence classes may be merged
-           (see the _KIND_* constants).
+           (see the _KIND_* constants). A function parameter is the copy of its name with SSA-label 0, i.e., its value at function
+           entry. The entry copies of all parameters, used or not, are in the interference graph and interfere with each other and
+           with all variables live at function entry.
     """
 
     _PHI_COPY_NAME = "v_phi"
@@ -348,7 +350,7 @@ class SreedharOutOfSSA:
         self._task = task
         self._name_handler = NameHandler()
         self._cfg: ControlFlowGraph = cast(ControlFlowGraph, task.cfg)
-        self._interference_graph = InterferenceGraph(self._cfg)
+        self._interference_graph = InterferenceGraph(self._cfg, self._task.function_parameters)
         self._phi_to_orig_map: Dict[int, OriginMap] = {}
         self._block_to_phi: DefaultDict[BasicBlock, List[Phi]] = defaultdict(list)
         self._assignment_helpers: DefaultDict[BasicBlock, AssignmentHelper] = defaultdict(AssignmentHelper)
@@ -363,7 +365,7 @@ class SreedharOutOfSSA:
         """Translate the cfg out of SSA form."""
         self._initialize_congruence_classes()
         self._collect_phi_origins()
-        self._add_parameter_interference()
+        self._collect_parameter_entry_copies()
         self._compute_liveness()
         self._eliminate_phi_resource_interference()
         self._copy_removal()
@@ -426,20 +428,15 @@ class SreedharOutOfSSA:
                     case Assignment(destination=Variable(), value=Variable()):
                         self._assignment_helpers[block].block_assigns.add(instruction)
 
-    def _add_parameter_interference(self) -> None:
-        """Find the entry (smallest) SSA version of each function parameter. These versions interfere with each other."""
-        all_variables = set()
-        for block in self._cfg:
-            for instruction in block.instructions:
-                for variable in instruction.definitions + instruction.requirements:
-                    all_variables |= {variable}
-
-        for variable in all_variables:
-            if variable.name in self._function_arg_names:
-                if variable.name not in self._func_args or variable.ssa_label < self._func_args[variable.name].ssa_label:
-                    self._func_args[variable.name] = variable
-
-        self._interference_graph.add_edges_from((itertools.combinations(self._func_args.values(), 2)))
+    def _collect_parameter_entry_copies(self) -> None:
+        """
+        Find the entry copy (SSA-label 0) of each function parameter and give it a class, even if it is unused, so its class is named
+        after the parameter. The interference graph contains these copies and makes them interfere with each other.
+        """
+        for variable in self._interference_graph.nodes:
+            if variable.name in self._function_arg_names and variable.ssa_label == 0:
+                self._func_args[variable.name] = variable
+                self._phi_congruence_map.create_class(variable)
 
     def _compute_liveness(self) -> None:
         """Compute the live-in and live-out sets of all blocks, where None is treated like an entry block before the root."""

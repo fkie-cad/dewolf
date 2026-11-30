@@ -6,6 +6,7 @@ import pytest
 from decompiler.pipeline.ssa.boissinot import Boissinot
 from decompiler.pipeline.ssa.outofssatranslation import OutOfSsaTranslation
 from decompiler.pipeline.ssa.parallel_spaces import COPY_SUFFIX, ParallelSpaces
+from decompiler.pipeline.ssa.value_interferencegraph import ValueInterferenceGraph
 from decompiler.structures.graphs.cfg import BasicBlock, ControlFlowGraph, FalseCase, TrueCase, UnconditionalEdge
 from decompiler.structures.pseudo import (
     Assignment,
@@ -409,3 +410,33 @@ def test_temporary_of_copy_cycle_avoids_used_names():
 
     temporary = Variable(f"x{COPY_SUFFIX}1", Integer.int32_t())
     assert [str(instruction) for instruction in block.instructions[2:]] == [f"{temporary} = x", "x = y", f"y = {temporary}"]
+
+
+def _task_with_unused_parameter():
+    """The parameter v is unused, only its later copy v#3 is defined: v#3 = u#0 + 1; return v#3"""
+    v3, u0 = Variable("v", Integer.int32_t(), ssa_label=3), Variable("u", Integer.int32_t(), ssa_label=0)
+    block = BasicBlock(0, [Assignment(v3, BinaryOperation(OperationType.plus, [u0, Constant(1)])), Return([v3])])
+    cfg = ControlFlowGraph()
+    cfg.add_node(block)
+    parameters = [Variable("v", Integer.int32_t(), ssa_label=0), Variable("u", Integer.int32_t(), ssa_label=0)]
+    return decompiler_task(cfg, "boissinot", parameters), block
+
+
+def test_defined_copy_of_unused_parameter_is_not_the_parameter():
+    """The parameter v is its entry copy v#0, so the defined copy v#3 must not get the parameter name v."""
+    task, block = _task_with_unused_parameter()
+
+    OutOfSsaTranslation().run(task)
+
+    assert [str(instruction) for instruction in block.instructions] == ["v__0 = u + 0x1", "return v__0"]
+
+
+def test_unused_parameter_interferes_with_other_parameters():
+    """The entry copy of the unused parameter v is defined at function entry, so it interferes with the parameter u."""
+    task, _ = _task_with_unused_parameter()
+    v0, v3, u0 = (Variable(name, Integer.int32_t(), ssa_label=label) for name, label in (("v", 0), ("v", 3), ("u", 0)))
+
+    interference_graph = ValueInterferenceGraph(task.graph, task.function_parameters)
+
+    assert interference_graph.are_interfering(v0, u0)
+    assert not interference_graph.are_interfering(v3, u0)
