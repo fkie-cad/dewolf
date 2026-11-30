@@ -48,6 +48,8 @@ def dependency_graph_from_cfg(
         if weights.min_kept_score is not None:
             score = max(score, weights.min_kept_score)
         node_1, node_2 = node_contracted_to[variable_1], node_contracted_to[variable_2]
+        if node_1 == node_2:
+            continue  # already one node (contracted Relation), so the pair shares a name anyway
         if dependency_graph.has_edge(node_1, node_2):
             score = max(score, dependency_graph.edges[node_1, node_2]["score"])
         dependency_graph.add_edge(node_1, node_2, score=score)

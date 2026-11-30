@@ -17,7 +17,6 @@ from networkx import (
     connected_components,
     has_path,
     minimum_cut,
-    selfloop_edges,
     shortest_path_length,
     subgraph_view,
 )
@@ -59,7 +58,8 @@ class VariableClassSplitter:
 
     def split(self, dependency_graph: Graph) -> Graph:
         """
-        Split the dependency graph such that no connected component contains two variables that must be separated.
+        Split the dependency graph such that no connected component contains two variables that must be separated. The given graph is
+        modified in place.
 
         The connected components of the returned graph are the variable classes. The strategy is selected by the weights file (ConditionalWeights.strategy):
         - 0: compute every needed s-t-cut and apply the lightest first. An s-t-cut is only applied if still necessary.
@@ -80,11 +80,11 @@ class VariableClassSplitter:
         }
         if self.strategy not in strategies:
             raise Exception("This Multicut Algorithm is currently not implemented")
+        self._remove_forced_cuts(dependency_graph)
         return strategies[self.strategy](dependency_graph)
 
-    def _cut_lightest_first(self, dependency_graph: Graph) -> Graph:
+    def _cut_lightest_first(self, graph: Graph) -> Graph:
         """Strategy 0: compute the s-t-cuts of all interfering pairs of a component, then apply the needed ones, lightest first."""
-        graph = self._copy_without_self_loops(dependency_graph)
         for component in list(connected_components(graph)):
             component_graph = self._component_view(graph, component)
             cuts = [self._minimum_cut(component_graph, source, sink) for source, sink in self._interfering_pairs(component_graph)]
@@ -94,9 +94,8 @@ class VariableClassSplitter:
                     self._remove_edges_between(graph, cut.source_side, cut.sink_side)
         return graph
 
-    def _cut_in_order(self, dependency_graph: Graph) -> Graph:
+    def _cut_in_order(self, graph: Graph) -> Graph:
         """Strategy 1: separate the interfering pairs of each component by s-t-cuts, one after another."""
-        graph = self._copy_without_self_loops(dependency_graph)
         for component in list(connected_components(graph)):
             component_graph = self._component_view(graph, component)
             for source, sink in self._interfering_pairs(component_graph):
@@ -105,9 +104,8 @@ class VariableClassSplitter:
                     self._remove_edges_between(graph, cut.source_side, cut.sink_side)
         return graph
 
-    def _cut_by_lp(self, dependency_graph: Graph) -> Graph:
+    def _cut_by_lp(self, graph: Graph) -> Graph:
         """Strategy 2: separate the interfering pairs of each component by a multicut computed with an LP solver."""
-        graph = self._copy_without_self_loops(dependency_graph)
         for component in list(connected_components(graph)):
             self._cut_component_by_lp(graph, component)
         self._separate_remaining_pairs(graph)
@@ -128,9 +126,8 @@ class VariableClassSplitter:
             return
         graph.remove_edges_from(self._solve_multicut_lp(self._encode_paths(paths, edges), weights, edges))
 
-    def _cut_by_lp_in_rounds(self, dependency_graph: Graph) -> Graph:
+    def _cut_by_lp_in_rounds(self, graph: Graph) -> Graph:
         """Strategy 3: like strategy 2, but the LP only contains the paths of a few interfering pairs per round."""
-        graph = self._copy_without_self_loops(dependency_graph)
         for component in list(connected_components(graph)):
             self._cut_component_by_lp_in_rounds(graph, component)
         self._separate_remaining_pairs(graph)
@@ -186,14 +183,13 @@ class VariableClassSplitter:
             paths.extend(self._short_paths(component_graph, source, sink, diameter))
         return paths
 
-    def _merge_greedily(self, dependency_graph: Graph) -> Graph:
+    def _merge_greedily(self, graph: Graph) -> Graph:
         """
         Strategy 4: agglomerative merging.
 
         Starting from singletons, merge along the edges in order of decreasing score
         whenever the two current classes contain no pair that must be separated. Returns a forest whose components are the classes.
         """
-        graph = self._copy_without_self_loops(dependency_graph)
         parent = {node: node for node in graph.nodes}
         members = {node: [node] for node in graph.nodes}
         result = Graph()
@@ -225,14 +221,14 @@ class VariableClassSplitter:
             node = parent[node]
         return node
 
-    @staticmethod
-    def _copy_without_self_loops(dependency_graph: Graph) -> Graph:
-        """Return a copy of the dependency graph without self-loops (they do not add any value, but cause problems for the cuts)."""
-        dependency_graph.remove_edges_from(list(selfloop_edges(dependency_graph)))
-        graph = Graph()
-        graph.add_nodes_from(dependency_graph.nodes())
-        graph.add_edges_from(dependency_graph.edges(data=True))
-        return graph
+    def _remove_forced_cuts(self, dependency_graph: Graph) -> None:
+        """
+        Remove the edges between nodes that cannot share a name: every valid split removes them, so removing them up front keeps them
+        from influencing the choice of the remaining cuts.
+        """
+        dependency_graph.remove_edges_from(
+            [(node_1, node_2) for node_1, node_2 in dependency_graph.edges if cannot_share_name(self.interference_graph, node_1, node_2)]
+        )
 
     def _interfering_pairs(self, graph: Graph) -> List[Tuple[DependencyNode, DependencyNode]]:
         """Return all pairs of nodes in the same connected component of the given graph that must be separated."""
