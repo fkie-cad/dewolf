@@ -22,7 +22,7 @@ from decompiler.structures.pseudo.typing import Type
 from decompiler.task import DecompilerTask
 from decompiler.util.insertion_ordered_set import InsertionOrderedSet
 from decompiler.util.lexicographical_bfs import LexicographicalBFS
-from networkx import Graph, MultiGraph, connected_components, has_path, minimum_cut, selfloop_edges, shortest_path_length, subgraph_view
+from networkx import Graph, connected_components, has_path, minimum_cut, selfloop_edges, shortest_path_length, subgraph_view
 from scipy.optimize import Bounds, LinearConstraint, milp
 
 
@@ -403,14 +403,17 @@ class ConditionalVariableRenamer(VariableRenamer):
         dependency_graph = self.create_variable_classes(dependency_graph)
         self._create_renaming_map(self._extract_classes(dependency_graph))
 
-    def merge_contracted_variables(self, dependency_graph: MultiGraph) -> MultiGraph:
+    def merge_contracted_variables(self, dependency_graph: Graph) -> Graph:
         """Pseudo-contract the variables connected by a Relation, i.e., connect them by an edge that is (almost) never cut."""
         for instruction in self.cfg.instructions:
             if isinstance(instruction, Relation) and instruction.destination != instruction.value:
-                dependency_graph.add_edge((instruction.destination,), (instruction.value,), score=self.RELATION_SCORE)
+                score = self.RELATION_SCORE
+                if dependency_graph.has_edge((instruction.destination,), (instruction.value,)):
+                    score = max(score, dependency_graph.edges[(instruction.destination,), (instruction.value,)]["score"])
+                dependency_graph.add_edge((instruction.destination,), (instruction.value,), score=score)
         return dependency_graph
 
-    def create_variable_classes(self, dependency_graph: MultiGraph) -> Graph:
+    def create_variable_classes(self, dependency_graph: Graph) -> Graph:
         """
         Split the dependency graph such that no connected component contains two variables that must be separated.
 
@@ -435,9 +438,9 @@ class ConditionalVariableRenamer(VariableRenamer):
             raise Exception("This Multicut Algorithm is currently not implemented")
         return strategies[self.weights.strategy](dependency_graph)
 
-    def _cut_lightest_first(self, dependency_graph: MultiGraph) -> Graph:
+    def _cut_lightest_first(self, dependency_graph: Graph) -> Graph:
         """Strategy 0: compute the s-t-cuts of all interfering pairs of a component, then apply the needed ones, lightest first."""
-        graph = self._to_simple_graph(dependency_graph)
+        graph = self._copy_without_self_loops(dependency_graph)
         for component in list(connected_components(graph)):
             component_graph = self._component_view(graph, component)
             cuts = [self._minimum_cut(component_graph, source, sink) for source, sink in self._interfering_pairs(component_graph)]
@@ -447,9 +450,9 @@ class ConditionalVariableRenamer(VariableRenamer):
                     self._remove_edges_between(graph, cut.source_side, cut.sink_side)
         return graph
 
-    def _cut_in_order(self, dependency_graph: MultiGraph) -> Graph:
+    def _cut_in_order(self, dependency_graph: Graph) -> Graph:
         """Strategy 1: separate the interfering pairs of each component by s-t-cuts, one after another."""
-        graph = self._to_simple_graph(dependency_graph)
+        graph = self._copy_without_self_loops(dependency_graph)
         for component in list(connected_components(graph)):
             component_graph = self._component_view(graph, component)
             for source, sink in self._interfering_pairs(component_graph):
@@ -458,9 +461,9 @@ class ConditionalVariableRenamer(VariableRenamer):
                     self._remove_edges_between(graph, cut.source_side, cut.sink_side)
         return graph
 
-    def _cut_by_lp(self, dependency_graph: MultiGraph) -> Graph:
+    def _cut_by_lp(self, dependency_graph: Graph) -> Graph:
         """Strategy 2: separate the interfering pairs of each component by a multicut computed with an LP solver."""
-        graph = self._to_simple_graph(dependency_graph)
+        graph = self._copy_without_self_loops(dependency_graph)
         for component in list(connected_components(graph)):
             self._cut_component_by_lp(graph, component)
         self._separate_remaining_pairs(graph)
@@ -481,9 +484,9 @@ class ConditionalVariableRenamer(VariableRenamer):
             return
         graph.remove_edges_from(self._solve_multicut_lp(self._encode_paths(paths, edges), weights, edges))
 
-    def _cut_by_lp_in_rounds(self, dependency_graph: MultiGraph) -> Graph:
+    def _cut_by_lp_in_rounds(self, dependency_graph: Graph) -> Graph:
         """Strategy 3: like strategy 2, but the LP only contains the paths of a few interfering pairs per round."""
-        graph = self._to_simple_graph(dependency_graph)
+        graph = self._copy_without_self_loops(dependency_graph)
         for component in list(connected_components(graph)):
             self._cut_component_by_lp_in_rounds(graph, component)
         self._separate_remaining_pairs(graph)
@@ -539,14 +542,14 @@ class ConditionalVariableRenamer(VariableRenamer):
             paths.extend(self._short_paths(component_graph, source, sink, diameter))
         return paths
 
-    def _merge_greedily(self, dependency_graph: MultiGraph) -> Graph:
+    def _merge_greedily(self, dependency_graph: Graph) -> Graph:
         """
         Strategy 4: agglomerative merging.
 
         Starting from singletons, merge along the edges in order of decreasing score (relations first, they carry the huge relation score)
         whenever the two current classes contain no pair that must be separated. Returns a forest whose components are the classes.
         """
-        graph = self._to_simple_graph(dependency_graph)
+        graph = self._copy_without_self_loops(dependency_graph)
         parent = {node: node for node in graph.nodes}
         members = {node: [node] for node in graph.nodes}
         result = Graph()
@@ -579,19 +582,12 @@ class ConditionalVariableRenamer(VariableRenamer):
         return node
 
     @staticmethod
-    def _to_simple_graph(dependency_graph: MultiGraph) -> Graph:
-        """
-        Remove the self-loops (they do not add any value, but cause problems for the cuts) and merge parallel edges into one edge
-        with the highest score.
-        """
+    def _copy_without_self_loops(dependency_graph: Graph) -> Graph:
+        """Return a copy of the dependency graph without self-loops (they do not add any value, but cause problems for the cuts)."""
         dependency_graph.remove_edges_from(list(selfloop_edges(dependency_graph)))
         graph = Graph()
         graph.add_nodes_from(dependency_graph.nodes())
-        for node_1, node_2, data in dependency_graph.edges(data=True):
-            if graph.has_edge(node_1, node_2):
-                graph[node_1][node_2]["score"] = max(graph[node_1][node_2]["score"], data["score"])
-            else:
-                graph.add_edge(node_1, node_2, score=data["score"])
+        graph.add_edges_from(dependency_graph.edges(data=True))
         return graph
 
     def _must_separate(self, node_1: DependencyNode, node_2: DependencyNode) -> bool:

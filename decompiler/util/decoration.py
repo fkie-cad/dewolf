@@ -33,7 +33,7 @@ from decompiler.structures.pseudo.expressions import Variable
 from decompiler.structures.pseudo.operations import Condition
 from decompiler.util.closeable_named_temporary_file import CloseableNamedTemporaryFile
 from decompiler.util.to_dot_converter import ToDotConverter
-from networkx import DiGraph, MultiDiGraph, MultiGraph, connected_components
+from networkx import DiGraph, Graph, MultiDiGraph, connected_components
 from pygments import highlight
 from pygments.formatters.html import HtmlFormatter
 from pygments.formatters.terminal import TerminalFormatter
@@ -191,7 +191,7 @@ class DecoratedDependencyGraph(DecoratedGraph):
         self._graph = graph if graph is not None else MultiDiGraph()
 
     @classmethod
-    def from_dependency_graph(cls, dependency_graph: MultiGraph, interference_graph: InterferenceGraph) -> DecoratedDependencyGraph:
+    def from_dependency_graph(cls, dependency_graph: Graph, interference_graph: InterferenceGraph) -> DecoratedDependencyGraph:
         """
         Generate a decorated graph from the given dependency graph (nodes are tuples of variables, edges have a score).
 

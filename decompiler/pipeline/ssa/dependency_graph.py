@@ -6,7 +6,7 @@ from decompiler.pipeline.ssa.conditional_attribute_helper import ConditionalAttr
 from decompiler.pipeline.ssa.conditional_weights import ConditionalWeights
 from decompiler.structures.graphs.cfg import ControlFlowGraph
 from decompiler.structures.pseudo.expressions import Variable
-from networkx import MultiGraph
+from networkx import Graph
 
 # A node of the dependency graph: a tuple of variables that are treated as one (contracted) variable.
 DependencyNode = Tuple[Variable, ...]
@@ -24,7 +24,7 @@ def dependency_graph_from_cfg(
     cfg: ControlFlowGraph,
     weights: ConditionalWeights,
     phi_pairs: PhiPairs,
-) -> MultiGraph:
+) -> Graph:
     """
     Construct the dependency graph of the given CFG, i.e. adds an edge between two variables if they depend on each other.
 
@@ -33,7 +33,7 @@ def dependency_graph_from_cfg(
     Kept scores are raised to at least weights.min_kept_score (None: no lower bound). If a pair occurs several times, its edge keeps
     the highest score.
     """
-    dependency_graph = MultiGraph()
+    dependency_graph = Graph()
     for variable in _collect_variables(cfg):
         dependency_graph.add_node((variable,))
 
@@ -46,7 +46,7 @@ def dependency_graph_from_cfg(
             score = max(score, weights.min_kept_score)
         existing_score = 0.0
         if dependency_graph.has_edge((variable_1,), (variable_2,)):
-            existing_score = next(iter(dependency_graph.get_edge_data((variable_1,), (variable_2,)).values()))["score"]
+            existing_score = dependency_graph.edges[(variable_1,), (variable_2,)]["score"]
             # Re-add the edge instead of updating it, the position of the edge in the graph determines later orders.
             dependency_graph.remove_edge((variable_1,), (variable_2,))
         dependency_graph.add_edge((variable_1,), (variable_2,), score=max(score, existing_score))
