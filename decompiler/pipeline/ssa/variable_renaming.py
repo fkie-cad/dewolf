@@ -381,7 +381,6 @@ class ConditionalVariableRenamer(VariableRenamer):
         # The linear model that scores variable pairs, the strategy of create_variable_classes and min_kept_score.
         self.weights = ConditionalWeights.from_file(task.options.getstring("out-of-ssa-translation.conditional_weights", fallback=""))
         self.phi_pairs = phi_pairs
-        self.corrected_interference_pairs = 0
         # The renamer works on the given, uncontracted graph (the base class contracted a copy).
         self.interference_graph = interference_graph
         self.task = task
@@ -646,7 +645,6 @@ class ConditionalVariableRenamer(VariableRenamer):
         """Separate the interfering pairs that the LP missed because of the path length condition by s-t-cuts (usually only a few)."""
         for source, sink in self._interfering_pairs(graph):
             if has_path(graph, source, sink):
-                self.corrected_interference_pairs += 1
                 cut = self._minimum_cut(graph, source, sink)
                 self._remove_edges_between(graph, cut.source_side, cut.sink_side)
 
