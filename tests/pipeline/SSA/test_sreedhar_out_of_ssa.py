@@ -1,6 +1,7 @@
 """Regression tests for the Sreedhar out-of-SSA translation."""
 
 from decompiler.pipeline.ssa.outofssatranslation import OutOfSsaTranslation, SSAOptions
+from decompiler.pipeline.ssa.sreedhar_out_of_ssa import SreedharOutOfSSA
 from decompiler.structures.graphs.branches import FalseCase, TrueCase, UnconditionalEdge
 from decompiler.structures.graphs.cfg import BasicBlock, ControlFlowGraph
 from decompiler.structures.pseudo import (
@@ -189,3 +190,34 @@ def test_constant_and_parameter_phi_arguments_from_function_entry():
     assert cfg.root is not block0
     assert [edge.sink for edge in cfg.get_out_edges(cfg.root)] == [block0]
     assert any(isinstance(i, Assignment) and i.value == Constant(0, INT) for i in cfg.root.instructions)
+
+
+def _task_with_unused_parameter():
+    """The parameter v is unused, only its later copy v#3 is defined: v#3 = u#0 + 1; return v#3"""
+    block = BasicBlock(
+        0, [Assignment(_var("v", 3), BinaryOperation(OperationType.plus, [_var("u", 0), Constant(1, INT)])), Return([_var("v", 3)])]
+    )
+    cfg = ControlFlowGraph()
+    cfg.add_node(block)
+    return decompiler_task(cfg, SSAOptions.sreedhar, [_var("v", 0), _var("u", 0)]), block
+
+
+def test_defined_copy_of_unused_parameter_is_not_the_parameter():
+    """The parameter v is its entry copy v#0, so the defined copy v#3 must not get the parameter name v."""
+    task, block = _task_with_unused_parameter()
+
+    OutOfSsaTranslation().run(task)
+
+    assert [str(instruction) for instruction in block.instructions] == ["v_1 = u + 0x1", "return v_1"]
+
+
+def test_unused_parameter_interferes_with_other_parameters():
+    """The entry copy of the unused parameter v is in the interference graph and interferes with the parameter u."""
+    task, _ = _task_with_unused_parameter()
+
+    sreedhar = SreedharOutOfSSA(task)
+    sreedhar._collect_parameter_entry_copies()
+
+    assert sreedhar._interference_graph.are_interfering(_var("v", 0), _var("u", 0))
+    assert not sreedhar._interference_graph.are_interfering(_var("v", 3), _var("u", 0))
+    assert sreedhar._func_args == {"v": _var("v", 0), "u": _var("u", 0)}

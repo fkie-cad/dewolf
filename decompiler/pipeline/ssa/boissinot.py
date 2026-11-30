@@ -131,7 +131,9 @@ class Boissinot:
           aliased variables have the same name (see can_be_in_same_class). These constraints are needed so
           that a variable of the decompiled code has one type and one memory location; they only prevent merges.
         - Variables connected by a Relation always get the same name.
-        - The class of a function parameter gets the parameter name.
+        - The class of a function parameter gets the parameter name. A function parameter is the copy of its name with SSA-label 0,
+          i.e., its value defined at function entry. The entry copies of all parameters, used or not, are in the interference graph and
+          interfere with each other and with all variables live at function entry.
         - The paper's linear-time intersection check (equal_anc) is not implemented; an explicit interference graph is
           used instead (only a runtime difference).
     """
@@ -278,7 +280,7 @@ class Boissinot:
         # insert the potentially needed copy instructions form the parallel space into the cfg
         self._parallel_spaces.insert_into_cfg(self._cfg_copy)
         with self._phi_origins_in_clone():
-            self._interference_graph = ValueInterferenceGraph(self._cfg_copy)
+            self._interference_graph = ValueInterferenceGraph(self._cfg_copy, self._task.function_parameters)
 
     def _clone_cfg(self) -> ControlFlowGraph:
         """
