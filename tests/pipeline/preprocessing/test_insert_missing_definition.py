@@ -1108,3 +1108,40 @@ def test_relation_and_assignment_insertion_after_memory_changing_instructions():
     # test last 2 inserted definitions separately
     # since I am not sure if the definitions insertion order is deterministic
     assert {Relation(a[3], a[2]), Assignment(b[3], b[2])} == set(task.graph.nodes[0].instructions[-2:])
+
+
+def _task_using_parameter_copy(parameter_copy: Variable) -> DecompilerTask:
+    """A function with parameter 'arg' whose only instructions are 'x#1 = parameter_copy; return x#1'."""
+    x_1 = Variable("x", Integer.int32_t(), 1)
+    cfg = ControlFlowGraph()
+    cfg.add_node(BasicBlock(0, [Assignment(x_1, parameter_copy), Return([x_1])]))
+    return DecompilerTask(name="test", function_identifier="", cfg=cfg, function_parameters=[Variable("arg", Integer.int32_t())])
+
+
+def test_undefined_function_parameter_with_label_zero():
+    """The undefined copy arg#0 is the value of the parameter at function entry, so nothing changes."""
+    task = _task_using_parameter_copy(Variable("arg", Integer.int32_t(), 0, is_aliased=False))
+    instructions = list(task.graph.instructions)
+    InsertMissingDefinitions().run(task)
+    assert list(task.graph.instructions) == instructions
+
+
+def test_undefined_non_aliased_function_parameter_with_label_not_zero():
+    """The non-aliased parameter copy arg#2 is used but not defined and there is no arg#0, so we raise an error."""
+    task = _task_using_parameter_copy(Variable("arg", Integer.int32_t(), 2, is_aliased=False))
+    with pytest.raises(ValueError):
+        InsertMissingDefinitions().run(task)
+
+
+def test_undefined_aliased_function_parameter_with_label_not_zero():
+    """The aliased parameter copy arg#2 is used after the call that sets memory version 2, so we define it as arg#2 = arg#0."""
+    arg_0, arg_2 = Variable("arg", Integer.int32_t(), 0, is_aliased=True), Variable("arg", Integer.int32_t(), 2, is_aliased=True)
+    x_3 = Variable("x", Integer.int32_t(), 3)
+    call = Assignment(ListOperation([]), Call(function_symbol("foo"), [Constant(1)], writes_memory=2))
+    cfg = ControlFlowGraph()
+    cfg.add_node(BasicBlock(0, [call, Assignment(x_3, arg_2), Return([x_3])]))
+    task = DecompilerTask(name="test", function_identifier="", cfg=cfg, function_parameters=[Variable("arg", Integer.int32_t())])
+
+    InsertMissingDefinitions().run(task)
+
+    assert list(task.graph.instructions) == [call, Assignment(arg_2, arg_0), Assignment(x_3, arg_2), Return([x_3])]
