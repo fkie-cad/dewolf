@@ -33,12 +33,12 @@ def dependency_graph_from_cfg(
     Pairs with score <= 0 get no edge. Pairs that may not share a name are separated later (VariableClassSplitter).
     Kept scores are raised to at least weights.min_kept_score (None: no lower bound). If a pair occurs several times, its edge keeps
     the highest score.
-    The nodes are the contracted variables, i.e., the variables connected by Relations are one node (contracted_node_of); a variable
-    that is not contracted is a node of its own.
+    The nodes are the contracted variables, i.e., the variables connected by Relations are one node; node_contracted_to maps every
+    variable of the CFG (each is a node of the interference graph) to its node.
     """
     dependency_graph = Graph()
     for variable in _collect_variables(cfg):
-        dependency_graph.add_node(node_contracted_to.get(variable, variable))
+        dependency_graph.add_node(node_contracted_to[variable])
 
     helper = ConditionalAttributeHelper(phi_pairs)
     for (variable_1, variable_2), vector in helper.iter_edge_data(cfg):
@@ -47,7 +47,7 @@ def dependency_graph_from_cfg(
             continue
         if weights.min_kept_score is not None:
             score = max(score, weights.min_kept_score)
-        node_1, node_2 = node_contracted_to.get(variable_1, variable_1), node_contracted_to.get(variable_2, variable_2)
+        node_1, node_2 = node_contracted_to[variable_1], node_contracted_to[variable_2]
         if dependency_graph.has_edge(node_1, node_2):
             score = max(score, dependency_graph.edges[node_1, node_2]["score"])
         dependency_graph.add_edge(node_1, node_2, score=score)
