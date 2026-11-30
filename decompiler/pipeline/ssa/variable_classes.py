@@ -7,12 +7,20 @@ from logging import debug
 from operator import attrgetter
 from typing import Dict, List, Optional, Set, Tuple
 
-import networkx as nx
 import numpy as np
 from decompiler.pipeline.ssa.conditional_attribute_helper import cannot_share_name
 from decompiler.pipeline.ssa.dependency_graph import DependencyNode
 from decompiler.structures.interferencegraph import InterferenceGraph
-from networkx import Graph, connected_components, has_path, minimum_cut, selfloop_edges, shortest_path_length, subgraph_view
+from networkx import (
+    Graph,
+    all_simple_edge_paths,
+    connected_components,
+    has_path,
+    minimum_cut,
+    selfloop_edges,
+    shortest_path_length,
+    subgraph_view,
+)
 from scipy.optimize import Bounds, LinearConstraint, milp
 
 
@@ -272,7 +280,7 @@ class VariableClassSplitter:
         self, graph: Graph, source: DependencyNode, sink: DependencyNode, diameter: int
     ) -> List[List[Tuple[DependencyNode, DependencyNode]]]:
         """Return all simple paths (as lists of edges) between source and sink whose length is bounded relative to the diameter."""
-        return list(nx.all_simple_edge_paths(graph, source, sink, self.PATH_LENGTH_FACTOR * diameter + self.PATH_LENGTH_OFFSET))
+        return list(all_simple_edge_paths(graph, source, sink, self.PATH_LENGTH_FACTOR * diameter + self.PATH_LENGTH_OFFSET))
 
     @staticmethod
     def _encode_paths(
