@@ -73,8 +73,8 @@ def cannot_share_name(interference_graph: InterferenceGraph, variable_1: Variabl
     """
     True iff the two variables may not share a name.
 
-    This must stay the same rule as ConditionalVariableRenamer._must_separate (which applies it to contracted nodes): a pair that this
-    function lets through becomes a training pair, so it has to be a pair the renamer is able to merge.
+    The renamer separates exactly these pairs (VariableClassSplitter), so a pair that this function lets through is a pair the renamer
+    is able to merge, i.e., a valid training pair.
     """
     if variable_1.type is None or variable_2.type is None:
         raise Exception("Encountered a None type variable in the SSA-Stage!")

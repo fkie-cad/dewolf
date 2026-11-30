@@ -5,11 +5,13 @@ from dataclasses import dataclass
 from itertools import combinations
 from logging import debug
 from operator import attrgetter
-from typing import Callable, Dict, List, Optional, Set, Tuple
+from typing import Dict, List, Optional, Set, Tuple
 
 import networkx as nx
 import numpy as np
+from decompiler.pipeline.ssa.conditional_attribute_helper import cannot_share_name
 from decompiler.pipeline.ssa.dependency_graph import DependencyNode
+from decompiler.structures.interferencegraph import InterferenceGraph
 from networkx import Graph, connected_components, has_path, minimum_cut, selfloop_edges, shortest_path_length, subgraph_view
 from scipy.optimize import Bounds, LinearConstraint, milp
 
@@ -39,12 +41,12 @@ class VariableClassSplitter:
     # Number of nodes from which the diameter approximation computes the shortest paths.
     DIAMETER_SAMPLES = 8
 
-    def __init__(self, must_separate: Callable[[DependencyNode, DependencyNode], bool], strategy: int):
+    def __init__(self, interference_graph: InterferenceGraph, strategy: int):
         """
-        :param must_separate: True iff the two given nodes may not share a name.
+        :param interference_graph: The interference graph, whose nodes are the nodes of the dependency graph.
         :param strategy: The strategy used to split the graph, see split.
         """
-        self.must_separate = must_separate
+        self.interference_graph = interference_graph
         self.strategy = strategy
 
     def split(self, dependency_graph: Graph) -> Graph:
@@ -192,7 +194,7 @@ class VariableClassSplitter:
             root_1, root_2 = self._find_root(parent, node_1), self._find_root(parent, node_2)
             if root_1 == root_2:
                 continue
-            if any(self.must_separate(member_1, member_2) for member_1 in members[root_1] for member_2 in members[root_2]):
+            if any(cannot_share_name(self.interference_graph, member_1, member_2) for member_1 in members[root_1] for member_2 in members[root_2]):
                 continue
             if len(members[root_1]) < len(members[root_2]):
                 root_1, root_2 = root_2, root_1
@@ -230,7 +232,7 @@ class VariableClassSplitter:
         for component in connected_components(graph):
             # A component is a set, whose order depends on the hash seed, so take its nodes in the order of the graph.
             for node_1, node_2 in combinations([node for node in graph if node in component], 2):
-                if self.must_separate(node_1, node_2):
+                if cannot_share_name(self.interference_graph, node_1, node_2):
                     interfering_pairs.append((node_1, node_2))
         return interfering_pairs
 

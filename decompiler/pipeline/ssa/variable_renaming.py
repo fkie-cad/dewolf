@@ -382,30 +382,8 @@ class ConditionalVariableRenamer(VariableRenamer):
             for variable in members
         }
         dependency_graph = dependency_graph_from_cfg(cfg, self.weights, self.phi_pairs, node_contracted_to)
-        dependency_graph = VariableClassSplitter(self._must_separate, self.weights.strategy).split(dependency_graph)
+        dependency_graph = VariableClassSplitter(self.interference_graph, self.weights.strategy).split(dependency_graph)
         self._create_renaming_map(self._extract_classes(dependency_graph))
-
-    def _must_separate(self, variable_1: Variable, variable_2: Variable) -> bool:
-        """
-        True iff the two (contracted) nodes may not share a name: they interfere, differ in type or aliasing, or mix (different) globals.
-
-        This must stay the same rule as conditional_attribute_helper.cannot_share_name.
-        """
-        if variable_1.type is None or variable_2.type is None:
-            raise Exception("Encountered a None type variable in the SSA-Stage!")
-        if self.interference_graph.are_interfering(variable_1, variable_2):
-            return True
-        if variable_1.type != variable_2.type:
-            return True
-        if (variable_1.is_aliased != variable_2.is_aliased) or (
-            variable_1.is_aliased and variable_2.is_aliased and variable_1.name != variable_2.name
-        ):
-            return True
-        if isinstance(variable_1, GlobalVariable) != isinstance(variable_2, GlobalVariable):
-            return True
-        if isinstance(variable_1, GlobalVariable) and isinstance(variable_2, GlobalVariable) and variable_1.name != variable_2.name:
-            return True
-        return False
 
     def _extract_classes(self, dependency_graph: Graph) -> List[List[Variable]]:
         """Return the variable classes, i.e., the variables of each connected component of the dependency graph, split by type."""

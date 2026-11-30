@@ -941,8 +941,11 @@ def test_conditional_lp_in_rounds_keeps_last_solution():
     graph = Graph()
     graph.add_nodes_from(nodes)
     graph.add_edges_from(zip(nodes, nodes[1:]), score=1.0)
-    pairs = [{nodes[0], nodes[1]}, {nodes[2], nodes[11]}]  # the first has a short path, the second only a path longer than the limit
-    splitter = VariableClassSplitter(lambda node_1, node_2: {node_1, node_2} in pairs, strategy=3)
+    interference_graph = InterferenceGraph(ControlFlowGraph())
+    interference_graph.add_nodes_from(nodes)
+    # the first pair has a short path, the second only a path longer than the limit
+    interference_graph.add_edges_from([(nodes[0], nodes[1]), (nodes[2], nodes[11])])
+    splitter = VariableClassSplitter(interference_graph, strategy=3)
     splitter.PAIRS_PER_ROUND = 1
 
     splitter._cut_component_by_lp_in_rounds(graph, set(nodes))
