@@ -109,6 +109,7 @@ class InsertMissingDefinitions(PipelineStage):
         self._setup(task.graph)
         self._check_ssa_label_for_all_variables()
         self.insert_missing_definitions()
+        self._check_entry_value_of_function_parameters(task.function_parameters)
 
     def _setup(self, cfg: ControlFlowGraph):
         """Initialize all necessary attributes."""
@@ -119,6 +120,18 @@ class InsertMissingDefinitions(PipelineStage):
         self._node_of_memory_version: Dict[int, Tuple[BasicBlock, Assignment]] = self._compute_node_of_memory_version()
         self._dominator_tree: DiGraph = self.cfg.dominator_tree
         self._pointers_info: Optional[Pointers] = Pointers().from_cfg(self.cfg)
+
+    def _check_entry_value_of_function_parameters(self, function_parameters: List[Variable]):
+        """
+        Check that the value of each function parameter at function entry is its copy with SSA-label 0, i.e., after inserting the
+        missing definitions, every copy of a function parameter that is used but not defined has label 0.
+        The interference graph and the variable renaming rely on this.
+        """
+        parameter_names = {parameter.name for parameter in function_parameters}
+        def_map, use_map = _init_maps(self.cfg)
+        for variable in use_map.used_variables - def_map.defined_variables:
+            if variable.name in parameter_names and variable.ssa_label != 0:
+                raise ValueError(f"The function parameter {variable} is used but not defined, only its copy with label 0 may be undefined.")
 
     def insert_missing_definitions(self):
         """

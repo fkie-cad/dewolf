@@ -3,10 +3,10 @@
 from __future__ import annotations
 
 from itertools import combinations
-from typing import Iterable, List, Set, Tuple
+from typing import Iterable, List, Optional, Set, Tuple
 
 from decompiler.pipeline.commons.livenessanalysis import LivenessAnalysis
-from decompiler.structures.graphs.cfg import ControlFlowGraph
+from decompiler.structures.graphs.cfg import BasicBlock, ControlFlowGraph
 from decompiler.structures.pseudo.expressions import Variable
 from decompiler.structures.pseudo.instructions import Instruction, Phi
 from decompiler.util.insertion_ordered_set import InsertionOrderedSet
@@ -14,16 +14,17 @@ from networkx import Graph
 
 
 class InterferenceGraph(Graph):
-    def __init__(self, cfg: ControlFlowGraph = None):
+    def __init__(self, cfg: ControlFlowGraph = None, function_parameters: Optional[List[Variable]] = None):
         """
         Initialize the Interference Graph given a control flow graph.
 
         :param cfg: The control flow graph whose interference graph we want to construct.
+        :param function_parameters: The function parameters, whose entry copies (label 0) are live at function entry.
         """
         super().__init__()
         if not cfg:
             cfg = ControlFlowGraph()
-        self._construct_interference_graph(cfg)
+        self._construct_interference_graph(cfg, function_parameters)
 
     def are_interfering(self, *variables: Variable) -> bool:
         """Checks whether the given variables interfere."""
@@ -64,14 +65,17 @@ class InterferenceGraph(Graph):
                 self.add_edge(remaining_variable, neighbor)
             self.remove_node(variable)
 
-    def _construct_interference_graph(self, cfg: ControlFlowGraph) -> None:
+    def _construct_interference_graph(self, cfg: ControlFlowGraph, function_parameters: Optional[List[Variable]] = None) -> None:
         """
         Constructs the interference graph of a given control flow graph.
 
         :param cfg: The control flow graph whose interference graph we want to compute
+        :param function_parameters: The function parameters, whose entry copies (label 0) are live at function entry.
         """
         liveness_analysis = LivenessAnalysis(cfg)
         self._create_interference(liveness_analysis.live_out_of(None))
+        if function_parameters:
+            self._add_function_parameter_interference(liveness_analysis, cfg.root, function_parameters)
         for basicblock in cfg:
             self._create_interference(liveness_analysis.live_in_of(basicblock))
             self._create_interference(liveness_analysis.live_out_of(basicblock))
@@ -82,6 +86,23 @@ class InterferenceGraph(Graph):
 
             dead_phi_function_definitions = liveness_analysis.defs_phi_of(basicblock) - liveness_analysis.live_in_of(basicblock)
             self._interference_graph_add_edges(dead_phi_function_definitions, liveness_analysis.live_in_of(basicblock))
+
+    def _add_function_parameter_interference(
+        self, liveness_analysis: LivenessAnalysis, root: BasicBlock, function_parameters: List[Variable]
+    ) -> None:
+        """
+        Add the entry copies (label 0) of all function parameters, used or not. They are live at function entry, so they interfere with each
+        other and with every variable live at function entry, i.e., the Phi-arguments from the entry and the live-in of the root.
+
+        A used entry copy is never defined, so it is live at entry; we take it from there to keep its type and aliasing.
+        """
+        live_at_entry = liveness_analysis.live_out_of(None) | (liveness_analysis.live_in_of(root) - liveness_analysis.defs_phi_of(root))
+        used_entry_copies = {variable.name: variable for variable in live_at_entry if variable.ssa_label == 0}
+        entry_copies = InsertionOrderedSet(
+            used_entry_copies.get(parameter.name, parameter.copy(ssa_label=0)) for parameter in function_parameters
+        )
+        self._create_interference(entry_copies)
+        self.add_edges_from((entry_copy, variable) for entry_copy in entry_copies for variable in live_at_entry if entry_copy != variable)
 
     def _create_interference(self, variables: InsertionOrderedSet[Variable]) -> None:
         """

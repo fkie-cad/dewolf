@@ -3,7 +3,6 @@
 import logging
 from collections import defaultdict
 from dataclasses import dataclass, field
-from itertools import combinations
 from operator import attrgetter
 from typing import DefaultDict, Dict, Iterable, Iterator, List, Optional, Set, Tuple, Union
 
@@ -94,7 +93,6 @@ class VariableRenamer:
         self.interference_graph = interference_graph
 
         self.variable_for_function_arg: Dict[str, Variable] = self._get_function_argument_variables(task.function_parameters)
-        self._add_interference_for_function_args()
         self._variables_contracted_to: Dict[Variable, List[Variable]] = {var: [var] for var in self.interference_graph}
         self._contract_variables_that_need_same_name()
 
@@ -150,25 +148,17 @@ class VariableRenamer:
 
     def _get_function_argument_variables(self, function_parameters: List[Variable]) -> Dict[str, Variable]:
         """
-        This function returns for each function argument variable, the variable with the smallest
-        SSA-value that has the same name, i.e., the first usage of this variable.
+        This function returns for each function argument its entry copy, i.e., the variable in the interference graph with the same name
+        and SSA-label 0. The interference graph contains these copies and makes them interfere with each other.
 
-        :return: A dictionary that maps each function argument to the SSA-variable with the same name, used first.
+        :return: A dictionary that maps each function argument to its entry copy.
         """
-        function_argument_variables: Dict[str, Variable] = dict()
-        for variable in self.interference_graph.nodes:
-            if variable.name in [var.name for var in function_parameters]:
-                if (
-                    variable.name not in function_argument_variables.keys()
-                    or function_argument_variables[variable.name].ssa_label > variable.ssa_label
-                ):
-                    function_argument_variables[variable.name] = variable
-        return function_argument_variables
-
-    def _add_interference_for_function_args(self):
-        """Make sure that the function arguments do not get the same name, i.e., add an edge between them in the interference graph."""
-        for arg1, arg2 in combinations(self.variable_for_function_arg.values(), 2):
-            self.interference_graph.add_edge(arg1, arg2)
+        parameter_names = {parameter.name for parameter in function_parameters}
+        return {
+            variable.name: variable
+            for variable in self.interference_graph.nodes
+            if variable.name in parameter_names and variable.ssa_label == 0
+        }
 
     def _contract_variables_that_need_same_name(self) -> None:
         """
