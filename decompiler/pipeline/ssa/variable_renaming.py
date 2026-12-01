@@ -188,16 +188,26 @@ class VariableRenamer:
         This function computes the new variable name for each color class.
         """
         counter: int = 0
+        type_of_global = self._type_of_each_global(
+            variable for variable_class in self._variable_classes_handler.variable_class.values() for variable in variable_class
+        )
         for variable_class in self._variable_classes_handler.variable_class.values():
             new_variable, counter = self._new_variable_name_for(variable_class, counter)
             for variable in variable_class:
                 if isinstance(variable, GlobalVariable):
                     # do not rename global variables - retain their symbols where present.
-                    tmp = variable.copy()
-                    tmp.ssa_label = None
-                    self.renaming_map[variable] = tmp
+                    self.renaming_map[variable] = self.renamed_copy(variable, variable.name, type_of_global[variable.name])
                 else:
-                    self.renaming_map[variable] = new_variable
+                    self.renaming_map[variable] = self.renamed_copy(variable, new_variable.name, new_variable.type)
+
+    @classmethod
+    def _type_of_each_global(cls, variables: Iterable[Variable]) -> Dict[str, Type]:
+        """Return for each global name one type: all its variables are one memory location, so they are one variable of the decompiled code."""
+        globals_of_name: DefaultDict[str, List[Variable]] = defaultdict(list)
+        for variable in variables:
+            if isinstance(variable, GlobalVariable):
+                globals_of_name[variable.name].append(variable)
+        return {name: cls.class_type(variables) for name, variables in globals_of_name.items()}
 
     @staticmethod
     def split_classes_by_type(variable_classes: Iterable[List[Variable]]) -> List[List[Variable]]:
@@ -222,6 +232,26 @@ class VariableRenamer:
     def class_type(variable_class: Iterable[Variable]) -> Type:
         """Return the one type of all variables of the class, the type of its variable with the lowest SSA-label."""
         return min(variable_class, key=attrgetter("ssa_label", "name")).type
+
+    @staticmethod
+    def renamed_copy(variable: Variable, name: str, vartype: Type) -> Variable:
+        """
+        Return the variable renamed to the given name and type, without SSA-label. It keeps its own kind (e.g., global), tags and
+        provenance, so the information where the renamed variable comes from is not lost.
+        """
+        renamed_variable = variable.copy(name=name, vartype=vartype, ssa_name=variable)
+        renamed_variable.ssa_label = None  # copy keeps the SSA-label if None is given
+        return renamed_variable
+
+    @staticmethod
+    def _global_name_of(variable_class: List[Variable]) -> Optional[str]:
+        """Return the name of the global variable of the class, or None. A class contains either one global variable or none."""
+        global_names = {variable.name for variable in variable_class if isinstance(variable, GlobalVariable)}
+        if not global_names:
+            return None
+        if len(global_names) > 1 or not all(isinstance(variable, GlobalVariable) for variable in variable_class):
+            raise ValueError(f"The variable class {variable_class} contains several global variables or global and other variables.")
+        return global_names.pop()
 
     def _function_argument_in(self, variable_class: Iterable[Variable]) -> Optional[Variable]:
         """Return the function argument (its entry copy) in the given class, or None. Two arguments interfere, so a class has at most one."""
@@ -262,15 +292,22 @@ class SimpleVariableRenamer(VariableRenamer):
 
     def _generate_renaming_map(self):
         """
-        This function simply renames a SSA-variable to a non SSA-variable by adding the label to the name
+        This function simply renames a SSA-variable to a non SSA-variable by adding the label to the name.
+        Global variables keep their name and get one type per name. The renamed variables keep their kind, tags and provenance.
         """
+        type_of_global = self._type_of_each_global(
+            v for variable in self.interference_graph.nodes for v in self._variables_contracted_to[variable]
+        )
         for variable in self.interference_graph.nodes:
             for v in self._variables_contracted_to[variable]:
-                self.renaming_map[v] = Variable(f"{variable.name}_{variable.ssa_label}", variable.type)
+                if isinstance(v, GlobalVariable):
+                    self.renaming_map[v] = self.renamed_copy(v, v.name, type_of_global[v.name])
+                else:
+                    self.renaming_map[v] = self.renamed_copy(v, f"{variable.name}_{variable.ssa_label}", variable.type)
 
         for argument, variable in self.variable_for_function_arg.items():
             for v in self._variables_contracted_to[variable]:  # variables joined to the argument by Relations get its name too
-                self.renaming_map[v] = Variable(argument, variable.type)
+                self.renaming_map[v] = self.renamed_copy(v, argument, variable.type)
 
 
 class MinimalVariableRenamer(VariableRenamer):
@@ -314,14 +351,17 @@ class MinimalVariableRenamer(VariableRenamer):
     def _groupable_variables(self) -> Iterator[InsertionOrderedSet[Variable]]:
         """
         This groups the variables in the interference graph according to their capability of getting the same name.
-        More precisely, we have one group for each pair (type, not_aliased) and (name, aliased).
+        More precisely, we have one group for each global name, each name of aliased variables and each type of the other variables,
+        as in can_be_in_same_class: globals and other variables are never mixed.
 
         :return: A list of sets, that contain variables that can have the same name, if they do not interfere.
         """
-        variables_of_type: DefaultDict[Union[Type, str], InsertionOrderedSet[Variable]] = defaultdict(InsertionOrderedSet)
+        variables_of_type: DefaultDict[Union[Type, Tuple[str, str]], InsertionOrderedSet[Variable]] = defaultdict(InsertionOrderedSet)
         for variable in self.interference_graph.nodes():
-            if variable.is_aliased:
-                variables_of_type[variable.name].add(variable)
+            if isinstance(variable, GlobalVariable):
+                variables_of_type[("global", variable.name)].add(variable)
+            elif variable.is_aliased:
+                variables_of_type[("aliased", variable.name)].add(variable)
             else:
                 variables_of_type[variable.type].add(variable)
         yield from variables_of_type.values()
@@ -438,16 +478,4 @@ class ConditionalVariableRenamer(VariableRenamer):
                 assigned_names.add(new_name)
             class_type = self.class_type(variable_class)
             for variable in variable_class:
-                renamed_variable = variable.copy(name=new_name, vartype=class_type, ssa_name=variable)
-                renamed_variable.ssa_label = None  # copy keeps the SSA-label if None is given
-                self.renaming_map[variable] = renamed_variable
-
-    @staticmethod
-    def _global_name_of(variable_class: List[Variable]) -> Optional[str]:
-        """Return the name of the global variable of the class, or None. A class contains either one global variable or none."""
-        global_names = {variable.name for variable in variable_class if isinstance(variable, GlobalVariable)}
-        if not global_names:
-            return None
-        if len(global_names) > 1 or not all(isinstance(variable, GlobalVariable) for variable in variable_class):
-            raise ValueError(f"The variable class {variable_class} contains several global variables or global and other variables.")
-        return global_names.pop()
+                self.renaming_map[variable] = self.renamed_copy(variable, new_name, class_type)

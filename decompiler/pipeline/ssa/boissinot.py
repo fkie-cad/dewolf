@@ -32,7 +32,6 @@ class BoissinotVariableRenamer(VariableRenamer):
         """
         super().__init__(task, interference_graph)
         self.variable_classes = variable_classes
-        self.function_arg_for_variable: Dict[Variable, str] = {v: k for k, v in self.variable_for_function_arg.items()}
 
         self._assigned_names: List[str] = []
         self._name_count = 0
@@ -41,34 +40,26 @@ class BoissinotVariableRenamer(VariableRenamer):
     def _generate_renaming_map(self) -> None:
         """Choose a name for every variable class and store the replacement of each variable in the renaming map."""
         self.variable_classes = self.split_classes_by_type(self.variable_classes)
+        # A function argument and a global variable keep their name, so no other class may get it.
+        self._assigned_names.extend(self.variable_for_function_arg)
+        self._assigned_names.extend(
+            {
+                variable.name
+                for variable_class in self.variable_classes
+                for variable in variable_class
+                if isinstance(variable, GlobalVariable)
+            }
+        )
 
-        # parameter classes first, so they keep the parameter name
-        for variable_class in sorted(self.variable_classes, key=lambda c: not any(v in self.function_arg_for_variable for v in c)):
+        for variable_class in self.variable_classes:
             variable_class = sorted(variable_class, key=lambda variable: f"{variable.name}{variable.ssa_label}")  # Determinism
-            global_variables = [variable for variable in variable_class if isinstance(variable, GlobalVariable)]
-
-            if len(global_variables) == 0:
-                self._rename_class_without_globals(variable_class)
-            elif len(global_variables) == len(variable_class):
-                self._rename_class_of_globals(variable_class)
+            if (global_name := self._global_name_of(variable_class)) is not None:
+                new_name = global_name
+            elif (argument := self._function_argument_in(variable_class)) is not None:
+                new_name = argument.name
             else:
-                raise ValueError("Found a class containing globals and ordinary variables")
-
-    def _rename_class_without_globals(self, variable_class: List[Variable]) -> None:
-        """Rename the variables of a class that has no global variables."""
-        function_arguments = [variable for variable in variable_class if variable in self.function_arg_for_variable]
-        if len(function_arguments) > 1:  # We only want to have at most one function argument in each class
-            raise ValueError("Found more than one argument in a PCK")
-        if len(function_arguments) == 1:
-            new_name = self._get_unused_name(self.function_arg_for_variable[function_arguments[0]])
-        elif len(variable_class) >= 1:
-            new_name = self._get_unused_name(self._choose_name_of_ordinary_class(variable_class))
-        else:
-            return
-
-        class_type = self.class_type(variable_class)
-        for variable in variable_class:
-            self.renaming_map[variable] = Variable(new_name, class_type, None, variable.is_aliased, variable, variable.tags)
+                new_name = self._get_unused_name(self._choose_name_of_ordinary_class(variable_class))
+            self._rename_class(variable_class, new_name)
 
     def _choose_name_of_ordinary_class(self, variable_class: List[Variable]) -> str:
         """
@@ -79,14 +70,11 @@ class BoissinotVariableRenamer(VariableRenamer):
         """
         return next((variable.name for variable in variable_class if LIFTED_CONSTANT_NAME not in variable.name), "var")
 
-    def _rename_class_of_globals(self, variable_class: List[Variable]) -> None:
-        """Rename the variables of a class that only has global variables."""
-        new_name = self._get_unused_name(variable_class[0].name)
+    def _rename_class(self, variable_class: List[Variable], new_name: str) -> None:
+        """Give all variables of the class the new name and the type of the class."""
         class_type = self.class_type(variable_class)
         for variable in variable_class:
-            self.renaming_map[variable] = GlobalVariable(
-                new_name, class_type, variable.initial_value, None, variable.is_aliased, variable, variable.is_constant, variable.tags
-            )
+            self.renaming_map[variable] = self.renamed_copy(variable, new_name, class_type)
 
     def _get_unused_name(self, name: str) -> str:
         """Returns the given name, or a new name derived from it if it is already used for another class, and marks the name as used."""

@@ -1,5 +1,6 @@
 """Pytest for renaming SSA-variables to non-SSA-variables."""
 
+from decompiler.pipeline.ssa.boissinot import BoissinotVariableRenamer
 from decompiler.pipeline.ssa.conditional_attribute_helper import get_phi_pairs
 from decompiler.pipeline.ssa.phi_lifting import PhiFunctionLifter
 from decompiler.pipeline.ssa.variable_classes import VariableClassSplitter
@@ -153,8 +154,8 @@ def test_update_instructions_relation_not_redundant(graph_with_relations_easy, v
 
     var_18 = [Variable("var_18", Integer(32, True), i, True, None) for i in range(4)]
     var_10_1 = Variable("var_10", Pointer(Integer(32, True), 32), 1, False, None)
-    var_18_2_new = Variable("var_18_2", Integer(32, True))
-    var_18_3_new = Variable("var_18_3", Integer(32, True))
+    var_18_2_new = Variable("var_18_2", Integer(32, True), is_aliased=True)
+    var_18_3_new = Variable("var_18_3", Integer(32, True), is_aliased=True)
     var_10_1_new = Variable("var_10_1", Pointer(Integer(32, True), 32), None, False)
 
     variable_renamer = VariableRenamer(task, interference_graph)
@@ -514,8 +515,8 @@ def test_simple_renaming_basic_relation(graph_with_relations_easy):
 
     var_18 = [Variable("var_18", Integer(32, True), i, True, None) for i in range(4)]
     var_10_1 = Variable("var_10", Pointer(Integer(32, True), 32), 1, False, None)
-    var_18_2_new = Variable("var_18_2", Integer(32, True))
-    var_18_3_new = Variable("var_18_3", Integer(32, True))
+    var_18_2_new = Variable("var_18_2", Integer(32, True), is_aliased=True)
+    var_18_3_new = Variable("var_18_3", Integer(32, True), is_aliased=True)
     var_10_1_new = Variable("var_10_1", Pointer(Integer(32, True), 32), None, False)
 
     assert simple_variable_renamer.renaming_map == {
@@ -800,7 +801,7 @@ def test_simple_renaming_relation(graph_with_relation):
     var_28 = Variable("var_28", Pointer(Integer(32, True), 32), 1, False, None)
     var_28_new = Variable("var_28_1", Pointer(Integer(32, True), 32))
     var_1c = [Variable("var_1c", Integer(32, True), i, True, None) for i in range(5)]
-    var_1c_new = [Variable(f"var_1c_{i}", Integer(32, True)) for i in range(5)]
+    var_1c_new = [Variable(f"var_1c_{i}", Integer(32, True), is_aliased=True) for i in range(5)]
     edx_3 = Variable("edx_3", Integer(32, True), 4, False, None)
     edx_3_new = Variable("edx_3_4", Integer(32, True))
     eax_7 = Variable("eax_7", Integer(32, True), 8, False, None)
@@ -1017,3 +1018,75 @@ def test_conditional_renaming_keeps_provenance_of_renamed_variable():
     assert renamer.renaming_map[x1].provenance == provenance_1
     assert renamer.renaming_map[g1].provenance == provenance_1
     assert renamer.renaming_map[g2].provenance is None  # not the provenance of g1, the global the class is renamed to
+
+
+def test_boissinot_renaming_global_keeps_its_name_and_provenance():
+    """
+    A global variable keeps its name, even if a class of other variables with the same name is renamed first. Every renamed variable
+    keeps its own provenance.
+    """
+    provenance = VariableProvenance("StackVariableSourceType", -8)
+    local_g = Variable("g", Integer.int32_t(), 1, provenance=provenance)
+    g1 = GlobalVariable("g", Integer.int32_t(), Constant(0, Integer.int32_t()), 1)
+    g2 = GlobalVariable("g", Integer.int32_t(), Constant(0, Integer.int32_t()), 2)
+    cfg = ControlFlowGraph()
+    cfg.add_node(BasicBlock(0, [Assignment(local_g, Constant(5, Integer.int32_t())), Assignment(g2, g1), Return([local_g])]))
+    task = decompiler_task(cfg, SSAOptions.boissinot)
+
+    renamer = BoissinotVariableRenamer(task, InterferenceGraph(cfg), [[local_g], [g1, g2]])
+
+    assert renamer.renaming_map[g1].name == renamer.renaming_map[g2].name == "g"
+    assert isinstance(renamer.renaming_map[g1], GlobalVariable)
+    assert renamer.renaming_map[local_g].name != "g"
+    assert renamer.renaming_map[local_g].provenance is provenance
+    assert renamer.renaming_map[g1].provenance is None
+
+
+def test_minimal_renaming_gives_a_global_one_type_and_keeps_provenance():
+    """All variables of a global are one memory location, so they get one type (of the lowest SSA-label) and keep their provenance."""
+    provenance = VariableProvenance("StackVariableSourceType", -8)
+    g1 = GlobalVariable("g", Integer.int32_t(), Constant(0, Integer.int32_t()), 1)
+    g2 = GlobalVariable("g", Integer.char(), Constant(0, Integer.char()), 2, provenance=provenance)
+    cfg = ControlFlowGraph()
+    cfg.add_node(BasicBlock(0, [Assignment(g2, Constant(5, Integer.char())), Return([g1, g2])]))
+    task = decompiler_task(cfg, SSAOptions.minimization)
+
+    renamer = MinimalVariableRenamer(task, InterferenceGraph(cfg))
+
+    assert renamer.renaming_map[g1].type == renamer.renaming_map[g2].type == Integer.int32_t()
+    assert renamer.renaming_map[g2].provenance is provenance
+    assert renamer.renaming_map[g1].provenance is None
+
+
+def test_minimal_renaming_does_not_mix_a_global_and_an_aliased_variable_with_its_name():
+    """A global variable and an aliased variable with the same name are different variables, so they never share a color class."""
+    local_g = Variable("g", Integer.int32_t(), 1, is_aliased=True)
+    g1 = GlobalVariable("g", Integer.int32_t(), Constant(0, Integer.int32_t()), 1)
+    cfg = ControlFlowGraph()
+    cfg.add_node(BasicBlock(0, [Assignment(local_g, Constant(5, Integer.int32_t())), Assignment(g1, local_g), Return([g1])]))
+    task = decompiler_task(cfg, SSAOptions.minimization)
+
+    renamer = MinimalVariableRenamer(task, InterferenceGraph(cfg))
+
+    assert not any(
+        local_g in color_class and g1 in color_class for color_class in renamer._variable_classes_handler.variable_class.values()
+    )
+    assert isinstance(renamer.renaming_map[g1], GlobalVariable) and renamer.renaming_map[g1].name == "g"
+    assert renamer.renaming_map[local_g].name != "g"
+
+
+def test_simple_renaming_keeps_global_names_and_provenance():
+    """A global variable keeps its name and stays global; every renamed variable keeps its aliasing and provenance."""
+    provenance = VariableProvenance("StackVariableSourceType", -8)
+    x1 = Variable("x", Integer.int32_t(), 1, is_aliased=True, provenance=provenance)
+    g1 = GlobalVariable("g", Integer.int32_t(), Constant(0, Integer.int32_t()), 1)
+    cfg = ControlFlowGraph()
+    cfg.add_node(BasicBlock(0, [Assignment(x1, Constant(5, Integer.int32_t())), Assignment(g1, x1), Return([g1])]))
+    task = decompiler_task(cfg, SSAOptions.simple)
+
+    renamer = SimpleVariableRenamer(task, InterferenceGraph(cfg))
+
+    assert isinstance(renamer.renaming_map[g1], GlobalVariable) and renamer.renaming_map[g1].name == "g"
+    assert renamer.renaming_map[x1].name == "x_1"
+    assert renamer.renaming_map[x1].is_aliased
+    assert renamer.renaming_map[x1].provenance is provenance

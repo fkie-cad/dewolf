@@ -5,6 +5,7 @@ from collections import defaultdict
 from typing import Any, DefaultDict, Dict, Generator, Iterable, Iterator, List, NamedTuple, Optional, Set, Tuple, Union, cast
 
 from decompiler.pipeline.commons.livenessanalysis import LivenessAnalysis
+from decompiler.pipeline.ssa.variable_renaming import VariableRenamer
 from decompiler.structures.graphs.basicblock import BasicBlock
 from decompiler.structures.graphs.branches import UnconditionalEdge
 from decompiler.structures.graphs.cfg import ControlFlowGraph
@@ -235,36 +236,39 @@ class PhiCongruenceMap:
 
             group[1].append(element)
 
+        # A global variable keeps its name, so no other class may get it.
+        for representative, _ in groups.values():
+            if isinstance(representative, GlobalVariable):
+                name_handler.get_name(representative.name)
+
         renaming_map: Dict[Variable, Variable] = {}
         for representative, members in groups.values():
             representative = members[0] if representative is None else representative
-            group_name = name_handler.get_name(representative.name)
-            representative_type = representative.type
-            representative_aliased = representative.is_aliased
-
             if isinstance(representative, GlobalVariable):
-                representative_initial_value = representative.initial_value
-                representative_constant = representative.is_constant
-                for variable in members:
-                    renaming_map[variable] = GlobalVariable(
-                        name=group_name,
-                        vartype=representative_type,
-                        initial_value=representative_initial_value,
-                        is_aliased=representative_aliased,
-                        ssa_name=variable,
-                        is_constant=representative_constant,
-                        tags=variable.tags,
-                    )
+                group_name = representative.name
             else:
-                for variable in members:
-                    renaming_map[variable] = Variable(
-                        name=group_name,
-                        vartype=representative_type,
-                        is_aliased=representative_aliased,
-                        ssa_name=variable,
-                        tags=variable.tags,
-                    )
+                group_name = name_handler.get_name(representative.name)
+            class_type = VariableRenamer.class_type(self._members_of_the_kind_of(representative, members))
+            for variable in members:
+                # The new variable has the kind of the representative (e.g., global), but the tags and provenance of the renamed variable.
+                renamed_variable = VariableRenamer.renamed_copy(representative, group_name, class_type)
+                renamed_variable.ssa_name = variable
+                renamed_variable.tags = variable.tags
+                renamed_variable.provenance = variable.provenance
+                renaming_map[variable] = renamed_variable
         return renaming_map
+
+    @staticmethod
+    def _members_of_the_kind_of(representative: Variable, members: List[Variable]) -> List[Variable]:
+        """
+        Return the members that decide the type of the class: the global variables of a global class, the aliased variables of an aliased
+        class, otherwise all. The other members (e.g., copies inserted for a Phi function) take over the variable of the class.
+        """
+        if isinstance(representative, GlobalVariable):
+            return [member for member in members if isinstance(member, GlobalVariable)]
+        if representative.is_aliased:
+            return [member for member in members if member.is_aliased]
+        return members
 
 
 class AssignmentHelper:
@@ -467,6 +471,10 @@ class SreedharOutOfSSA:
 
         if first_class.kind == second_class.kind and (first_class.kind & _NAME_CHECK_MASK):
             return first_class.representative.name == second_class.representative.name  # type: ignore
+
+        if not (first_class.kind | second_class.kind) & _NAME_CHECK_MASK:
+            # A variable of the decompiled code has one type, so non-aliased variables only share a class with the same type.
+            return len({variable.type for variable in itertools.chain(first_class, second_class)}) <= 1
 
         return True
 
