@@ -14,6 +14,7 @@ from decompiler.structures.pseudo import (
     Branch,
     Condition,
     Constant,
+    GlobalVariable,
     Integer,
     OperationType,
     Phi,
@@ -80,20 +81,20 @@ def test_parameter_class_name_not_taken_by_other_class():
     Names were handed out first-come, so the loop class took a and the parameter class became a__0, which is never defined.
     +------------------+     +------------------+
     |        0.        |     |        0.        |
-    | a#1 = 5          |     | a__0 = 5         |
+    | a#1 = 5          |     | var_0 = 5        |
     +------------------+     +------------------+
       |                        |
       v                        v
     +------------------+     +------------------+
     |        1.        |     |        1.        |
-    | a#2 = ϕ(a#1,a#3) |     | a__0 = a__0 + a  |
-    | a#3 = a#2 + a#0  |     | if(a__0 < 10)    |
+    | a#2 = ϕ(a#1,a#3) |     | var_0 = var_0 + a|
+    | a#3 = a#2 + a#0  |     | if(var_0 < 10)   |
     | if(a#3 < 10)     |     +------------------+
     +------------------+       |
       |                        v
       v                      +------------------+
     +------------------+     |        2.        |
-    |        2.        |     | return a__0 + a  |
+    |        2.        |     | return var_0 + a |
     | return a#3 + a#0 |     +------------------+
     +------------------+
     """
@@ -118,7 +119,7 @@ def test_parameter_class_name_not_taken_by_other_class():
 
     OutOfSsaTranslation().run(decompiler_task(cfg, "boissinot", [var(0)]))
 
-    loop = var(name="a__0")
+    loop = var(name="var_0")
     assert n0.instructions == [Assignment(loop, Constant(5))]
     assert n1.instructions == [
         Assignment(loop, BinaryOperation(OperationType.plus, [loop, var()])),
@@ -267,12 +268,12 @@ def test_unreachable_predecessor():
     assert latch.address == -1
     assert n0.instructions == []
     assert n1.instructions == [
-        Assignment(var("x"), BinaryOperation(OperationType.plus, [var("a"), Constant(1)])),
-        Branch(Condition(OperationType.less, [var("x"), Constant(5)])),
+        Assignment(var("var_0"), BinaryOperation(OperationType.plus, [var("a"), Constant(1)])),
+        Branch(Condition(OperationType.less, [var("var_0"), Constant(5)])),
     ]
     assert n2.instructions == [Return([var("a")])]
     assert n9.instructions == [Assignment(var("a"), Constant(5))]
-    assert latch.instructions == [Assignment(var("a"), var("x"))]
+    assert latch.instructions == [Assignment(var("a"), var("var_0"))]
 
 
 def _loop_depths_of(cfg):
@@ -428,7 +429,38 @@ def test_defined_copy_of_unused_parameter_is_not_the_parameter():
 
     OutOfSsaTranslation().run(task)
 
-    assert [str(instruction) for instruction in block.instructions] == ["v__0 = u + 0x1", "return v__0"]
+    assert [str(instruction) for instruction in block.instructions] == ["var_0 = u + 0x1", "return var_0"]
+
+
+def test_classes_are_named_var_i_except_global_and_parameter():
+    """
+    x#1 = a#0 + 1; var_0#1 = x#1; y#2 = var_0#1 + 2; return x#1 + y#2
+    The global variable var_0 and the parameter a keep their names, every other class gets the name var_i, skipping var_0.
+    """
+    x1, y2 = Variable("x", Integer.int32_t(), ssa_label=1), Variable("y", Integer.int32_t(), ssa_label=2)
+    a0 = Variable("a", Integer.int32_t(), ssa_label=0)
+    g1 = GlobalVariable("var_0", Integer.int32_t(), Constant(0, Integer.int32_t()), ssa_label=1)
+    block = BasicBlock(
+        0,
+        [
+            Assignment(x1, BinaryOperation(OperationType.plus, [a0, Constant(1, Integer.int32_t())])),
+            Assignment(g1, x1),
+            Assignment(y2, BinaryOperation(OperationType.plus, [g1, Constant(2, Integer.int32_t())])),
+            Return([BinaryOperation(OperationType.plus, [x1, y2])]),
+        ],
+    )
+    cfg = ControlFlowGraph()
+    cfg.add_node(block)
+
+    OutOfSsaTranslation().run(decompiler_task(cfg, "boissinot", [Variable("a", Integer.int32_t(), ssa_label=0)]))
+
+    assert [str(instruction) for instruction in block.instructions] == [
+        "var_1 = a + 0x1",
+        "var_0 = var_1",
+        "var_2 = var_0 + 0x2",
+        "return var_1 + var_2",
+    ]
+    assert isinstance(block.instructions[1].destination, GlobalVariable)
 
 
 def test_unused_parameter_interferes_with_other_parameters():

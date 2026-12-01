@@ -16,8 +16,6 @@ from decompiler.structures.pseudo.expressions import Constant, GlobalVariable, V
 from decompiler.structures.pseudo.instructions import Assignment, Phi, Relation
 from decompiler.task import DecompilerTask
 
-LIFTED_CONSTANT_NAME = "__lifted_constant__"
-
 
 class BoissinotVariableRenamer(VariableRenamer):
     """Class that renames the variables of the CFG according to the given variable classes."""
@@ -32,57 +30,12 @@ class BoissinotVariableRenamer(VariableRenamer):
         """
         super().__init__(task, interference_graph)
         self.variable_classes = variable_classes
-
-        self._assigned_names: List[str] = []
-        self._name_count = 0
         self._generate_renaming_map()
 
     def _generate_renaming_map(self) -> None:
         """Choose a name for every variable class and store the replacement of each variable in the renaming map."""
         self.variable_classes = self.split_classes_by_type(self.variable_classes)
-        # A function argument and a global variable keep their name, so no other class may get it.
-        self._assigned_names.extend(self.variable_for_function_arg)
-        self._assigned_names.extend(
-            {
-                variable.name
-                for variable_class in self.variable_classes
-                for variable in variable_class
-                if isinstance(variable, GlobalVariable)
-            }
-        )
-
-        for variable_class in self.variable_classes:
-            variable_class = sorted(variable_class, key=lambda variable: f"{variable.name}{variable.ssa_label}")  # Determinism
-            if (global_name := self._global_name_of(variable_class)) is not None:
-                new_name = global_name
-            elif (argument := self._function_argument_in(variable_class)) is not None:
-                new_name = argument.name
-            else:
-                new_name = self._get_unused_name(self._choose_name_of_ordinary_class(variable_class))
-            self._rename_class(variable_class, new_name)
-
-    def _choose_name_of_ordinary_class(self, variable_class: List[Variable]) -> str:
-        """
-        Returns the name of the first variable in the class, that is not a lifted constant.
-
-        We do not want our high level variable to be named "__lifted_constant__" because this is a special name.
-        If all variables are lifted constants, the name is "var".
-        """
-        return next((variable.name for variable in variable_class if LIFTED_CONSTANT_NAME not in variable.name), "var")
-
-    def _rename_class(self, variable_class: List[Variable], new_name: str) -> None:
-        """Give all variables of the class the new name and the type of the class."""
-        class_type = self.class_type(variable_class)
-        for variable in variable_class:
-            self.renaming_map[variable] = self.renamed_copy(variable, new_name, class_type)
-
-    def _get_unused_name(self, name: str) -> str:
-        """Returns the given name, or a new name derived from it if it is already used for another class, and marks the name as used."""
-        if name in self._assigned_names:
-            name = f"{name}__{self._name_count}"
-            self._name_count += 1
-        self._assigned_names.append(name)
-        return name
+        self.rename_classes(self.variable_classes)
 
 
 class Boissinot:

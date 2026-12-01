@@ -4,7 +4,7 @@ import logging
 from collections import defaultdict
 from dataclasses import dataclass, field
 from operator import attrgetter
-from typing import DefaultDict, Dict, Iterable, Iterator, List, Optional, Set, Tuple, Union
+from typing import Container, DefaultDict, Dict, Iterable, Iterator, List, Optional, Set, Tuple, Union
 
 from decompiler.pipeline.ssa.conditional_attribute_helper import PhiPairs
 from decompiler.pipeline.ssa.conditional_weights import ConditionalWeights
@@ -90,6 +90,8 @@ class VariableClassesHandler:
 class VariableRenamer:
     """Base class for variable renaming"""
 
+    new_variable_name = "var_"
+
     def __init__(self, task: DecompilerTask, interference_graph: InterferenceGraph):
         self.cfg = task.graph
         self.interference_graph = interference_graph
@@ -99,7 +101,6 @@ class VariableRenamer:
         self._contract_variables_that_need_same_name()
 
         self.renaming_map: Dict[Variable, Variable] = dict()
-        self.new_variable_name = "var_"
         self.check_variable_name()
 
     def check_variable_name(self):
@@ -191,14 +192,38 @@ class VariableRenamer:
         type_of_global = self._type_of_each_global(
             variable for variable_class in self._variable_classes_handler.variable_class.values() for variable in variable_class
         )
+        reserved_names = set(self.variable_for_function_arg) | set(type_of_global)
         for variable_class in self._variable_classes_handler.variable_class.values():
-            new_variable, counter = self._new_variable_name_for(variable_class, counter)
+            if self._global_name_of(variable_class) is None:
+                new_variable, counter = self._new_variable_name_for(variable_class, counter, reserved_names)
             for variable in variable_class:
                 if isinstance(variable, GlobalVariable):
                     # do not rename global variables - retain their symbols where present.
                     self.renaming_map[variable] = self.renamed_copy(variable, variable.name, type_of_global[variable.name])
                 else:
                     self.renaming_map[variable] = self.renamed_copy(variable, new_variable.name, new_variable.type)
+
+    def rename_classes(self, variable_classes: List[List[Variable]]) -> None:
+        """
+        Give all variables of a class the same new name and the type of the class: the name of its global variable or function argument
+        if it contains one, otherwise the name var_i, numbered in the order of the classes, as in compute_new_name_for_each_variable.
+
+        The names of the global variables and function arguments are reserved, so no other class gets them.
+        """
+        reserved_names = set(self.variable_for_function_arg)
+        reserved_names.update(
+            variable.name for variable_class in variable_classes for variable in variable_class if isinstance(variable, GlobalVariable)
+        )
+        counter = 0
+        for variable_class in variable_classes:
+            if (global_name := self._global_name_of(variable_class)) is not None:
+                new_name = global_name
+            else:
+                new_variable, counter = self._new_variable_name_for(variable_class, counter, reserved_names)
+                new_name = new_variable.name
+            class_type = self.class_type(variable_class)
+            for variable in variable_class:
+                self.renaming_map[variable] = self.renamed_copy(variable, new_name, class_type)
 
     @classmethod
     def _type_of_each_global(cls, variables: Iterable[Variable]) -> Dict[str, Type]:
@@ -220,7 +245,7 @@ class VariableRenamer:
         unsplit_classes = []
         split_classes = []
         for variable_class in variable_classes:
-            types = {variable.type for variable in variable_class}
+            types = InsertionOrderedSet(variable.type for variable in variable_class)
             if len(types) <= 1 or all(variable.is_aliased for variable in variable_class):
                 unsplit_classes.append(variable_class)
             else:
@@ -262,20 +287,30 @@ class VariableRenamer:
             raise ValueError(error_message)
         return argument_set.pop() if argument_set else None
 
-    def _new_variable_name_for(self, variable_class: Set[Variable], counter: int) -> Tuple[Variable, int]:
+    @classmethod
+    def numbered_name(cls, counter: int, reserved_names: Container[str] = ()) -> Tuple[str, int]:
+        """Return the name var_<counter>, or with the next counter whose name is not reserved, and the counter for the next name."""
+        while (name := f"{cls.new_variable_name}{counter}") in reserved_names:
+            counter += 1
+        return name, counter + 1
+
+    def _new_variable_name_for(
+        self, variable_class: Iterable[Variable], counter: int, reserved_names: Container[str] = ()
+    ) -> Tuple[Variable, int]:
         """
         This function computes the new variable name for the class (set) of input variables
 
         :param variable_class: The color class whose new name we want to compute.
         :param counter: The counter for the variable name.
+        :param reserved_names: The names a class without function argument may not get, e.g., the names of the global variables.
         :return: The new variable name.
         """
         if (argument := self._function_argument_in(variable_class)) is not None:
             new_variable = Variable(argument.name, self.class_type(variable_class))
         else:
             variable, *_ = variable_class
-            new_variable = Variable(f"{self.new_variable_name}{counter}", self.class_type(variable_class), is_aliased=variable.is_aliased)
-            counter += 1
+            name, counter = self.numbered_name(counter, reserved_names)
+            new_variable = Variable(name, self.class_type(variable_class), is_aliased=variable.is_aliased)
 
         return new_variable, counter
 
@@ -441,7 +476,7 @@ class ConditionalVariableRenamer(VariableRenamer):
         }
         dependency_graph = dependency_graph_from_cfg(cfg, self.weights, self.phi_pairs, node_contracted_to)
         dependency_graph = VariableClassSplitter(self.interference_graph, self.weights.strategy).split(dependency_graph)
-        self._create_renaming_map(self._extract_classes(dependency_graph))
+        self.rename_classes(self._extract_classes(dependency_graph))
 
     def _extract_classes(self, dependency_graph: Graph) -> List[List[Variable]]:
         """Return the variable classes, i.e., the variables of each connected component of the dependency graph, split by type."""
@@ -452,30 +487,3 @@ class ConditionalVariableRenamer(VariableRenamer):
                 variable_class.extend(self._variables_contracted_to[node])
             classes.append(variable_class)
         return self.split_classes_by_type(classes)
-
-    def _create_renaming_map(self, classes: List[List[Variable]]) -> None:
-        """
-        Give all variables of a class the same new name: the name of its global variable or function argument if it contains one,
-        otherwise the name of its variable with the lowest SSA-label, with a suffix if another class already has this name.
-
-        The names of the global variables and function arguments are reserved, so no other class gets them.
-        """
-        suffix_counter = 0
-        assigned_names = set(self.variable_for_function_arg)
-        assigned_names.update(
-            variable.name for variable_class in classes for variable in variable_class if isinstance(variable, GlobalVariable)
-        )
-        for variable_class in classes:
-            if (global_name := self._global_name_of(variable_class)) is not None:
-                new_name = global_name
-            elif (argument := self._function_argument_in(variable_class)) is not None:
-                new_name = argument.name
-            else:
-                new_name = min(variable_class, key=attrgetter("ssa_label", "name")).name
-                while new_name in assigned_names:
-                    new_name = f"{new_name}__{suffix_counter}"
-                    suffix_counter += 1
-                assigned_names.add(new_name)
-            class_type = self.class_type(variable_class)
-            for variable in variable_class:
-                self.renaming_map[variable] = self.renamed_copy(variable, new_name, class_type)
