@@ -46,7 +46,7 @@ def aliased_variable_x():
 
 @pytest.fixture()
 def aliased_variable_x_new():
-    return [Variable(f"x_{index}", Integer.int32_t()) for index in range(10)]
+    return [Variable(f"x_{index}", Integer.int32_t(), is_aliased=True) for index in range(10)]
 
 
 @pytest.fixture()
@@ -91,7 +91,7 @@ def aliased_variable_y():
 
 @pytest.fixture()
 def aliased_variable_y_new():
-    return [Variable(f"y_{index}", Integer.int32_t()) for index in range(10)]
+    return [Variable(f"y_{index}", Integer.int32_t(), is_aliased=True) for index in range(10)]
 
 
 @pytest.fixture()
@@ -106,7 +106,7 @@ def aliased_variable_z():
 
 @pytest.fixture()
 def aliased_variable_z_new():
-    return [Variable(f"z_{index}", Integer.int32_t()) for index in range(10)]
+    return [Variable(f"z_{index}", Integer.int32_t(), is_aliased=True) for index in range(10)]
 
 
 @pytest.fixture()
