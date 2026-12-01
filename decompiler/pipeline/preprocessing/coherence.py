@@ -7,10 +7,10 @@ from typing import DefaultDict, Dict, Iterator, List, Optional, Set, Tuple
 
 from decompiler.pipeline.stage import PipelineStage
 from decompiler.structures.graphs.cfg import ControlFlowGraph
-from decompiler.structures.pseudo.expressions import SourceVariable, Variable, VariableProvenance
+from decompiler.structures.pseudo.expressions import SourceVariable, Variable
 from decompiler.structures.pseudo.instructions import Assignment
 from decompiler.task import DecompilerTask
-from decompiler.util.name_inheritance import iter_variable_occurrences
+from decompiler.util.name_inheritance import iter_variable_occurrences, provenance_with_source
 
 
 class Coherence(PipelineStage):
@@ -23,7 +23,7 @@ class Coherence(PipelineStage):
         variables = self._collect_variables(task.graph)
         self.enforce_same_types(variables)
         self.enforce_same_aliased_value(variables)
-        # source names: every occurrence, so all occurrences of an SSA variable share one origin
+        # source names: every occurrence, so all occurrences of an SSA variable share one provenance
         occurrences = self._collect_all_occurrences(task.graph)
         conflicts = self.enforce_same_source_name(occurrences)
         conflicts |= self.infer_source_names_from_copies(task.graph, occurrences)
@@ -88,10 +88,10 @@ class Coherence(PipelineStage):
         splits), leave them untouched - we do not fabricate a source name. Existing names are never
         overwritten and keep their own name_via.
 
-        The origin object may be shared (Variable.copy() shares it by reference), so it is never mutated:
-        each filled SSA version gets one fresh record (dataclasses.replace of an existing origin of that
+        The provenance object may be shared (Variable.copy() shares it by reference), so it is never mutated:
+        each filled SSA version gets one fresh record (dataclasses.replace of an existing provenance of that
         version, keeping its location fields, or a minimal VariableProvenance) bound to all its occurrences.
-        An unnamed occurrence of an already named version (same SSA variable) is bound to that version's origin.
+        An unnamed occurrence of an already named version (same SSA variable) is bound to that version's provenance.
         Returns the unnamed versions of conflicting variables (conflicts).
         """
         conflicts = set()
@@ -109,13 +109,13 @@ class Coherence(PipelineStage):
                 if not named and self._shared_storage(instances):
                     continue  # DWARF puts several source variables in this storage: siblings' name may not hold here
                 if named:
-                    origin = named[0].provenance
+                    provenance = named[0].provenance
                 else:
                     base = next((instance.provenance for instance in instances if instance.provenance is not None), None)
-                    origin = (base or VariableProvenance()).named(source, ("coherence",))
+                    provenance = provenance_with_source(base, source, ("coherence",))
                 for instance in instances:
                     if self._source(instance) is None:
-                        instance.provenance = origin
+                        instance.provenance = provenance
             info(f"[{self.name}] Harmonized source name of {variable_name} to '{source.name}' across its versions.")
         return conflicts
 
@@ -161,9 +161,9 @@ class Coherence(PipelineStage):
             if self._has_storage_names(instances):
                 continue  # DWARF uses this storage for a source variable: a copy name is only safe for pure temporaries
             base = next((instance.provenance for instance in instances if instance.provenance is not None), None)
-            origin = (base or VariableProvenance()).named(source, ("copy",))
+            provenance = provenance_with_source(base, source, ("copy",))
             for instance in instances:
-                instance.provenance = origin
+                instance.provenance = provenance
             info(f"[{self.name}] Named {name}#{ssa_label} '{source.name}' from a copy.")
         return conflicts
 

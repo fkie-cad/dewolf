@@ -20,8 +20,8 @@ int32 = Integer.int32_t()
 
 
 def _var(name, label, source_name=None, via=("dwarf",)):
-    origin = VariableProvenance(source_name=source_name, name_via=via) if source_name else None
-    return Variable(name, int32, ssa_label=label, provenance=origin)
+    provenance = VariableProvenance(source_name=source_name, name_via=via) if source_name else None
+    return Variable(name, int32, ssa_label=label, provenance=provenance)
 
 
 def _sub(a, b):

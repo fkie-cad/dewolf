@@ -11,7 +11,7 @@ from decompiler.structures.pseudo.expressions import GlobalVariable, SourceVaria
 from decompiler.structures.pseudo.instructions import Assignment, Instruction, Phi, Relation
 from decompiler.structures.pseudo.operations import Call, ListOperation, OperationType, UnaryOperation
 from decompiler.task import DecompilerTask
-from decompiler.util.name_inheritance import synthesized_version_origin
+from decompiler.util.name_inheritance import synthesized_version_provenance
 from decompiler.util.insertion_ordered_set import InsertionOrderedSet
 from networkx import DiGraph
 
@@ -108,7 +108,7 @@ class InsertMissingDefinitions(PipelineStage):
     def run(self, task: DecompilerTask):
         """Insert all missing definitions."""
         self._setup(task.graph)
-        self._lifted_origins = task.source_names.aliased_versions
+        self._lifted_provenances = task.source_names.aliased_versions
         self._check_ssa_label_for_all_variables()
         self.insert_missing_definitions()
         self._check_entry_value_of_function_parameters(task.function_parameters)
@@ -123,9 +123,9 @@ class InsertMissingDefinitions(PipelineStage):
         self._dominator_tree: DiGraph = self.cfg.dominator_tree
         self._pointers_info: Optional[Pointers] = Pointers().from_cfg(self.cfg)
         # provenance bookkeeping (evaluation-only, never read by the algorithm), filled in _get_undefined_variables
-        self._version_origins: Dict[Tuple[str, Optional[int]], VariableProvenance] = {}
+        self._version_provenances: Dict[Tuple[str, Optional[int]], VariableProvenance] = {}
         self._source_names: Dict[str, Set[SourceVariable]] = {}
-        self._lifted_origins: Dict[Tuple[str, int], VariableProvenance] = {}
+        self._lifted_provenances: Dict[Tuple[str, int], VariableProvenance] = {}
 
     def _check_entry_value_of_function_parameters(self, function_parameters: List[Variable]):
         """
@@ -178,23 +178,23 @@ class InsertMissingDefinitions(PipelineStage):
         for variable in aliased_variables:
             if variable.provenance is not None and variable.provenance.source is not None:
                 source_names[variable.name].add(variable.provenance.source)
-                self._version_origins.setdefault((variable.name, variable.ssa_label), variable.provenance)
+                self._version_provenances.setdefault((variable.name, variable.ssa_label), variable.provenance)
         self._source_names = source_names
 
         for memory_version in self._node_of_memory_version.keys():
             for variable in aliased_variables:
                 aliased_variable = variable.copy(ssa_label=memory_version)
-                # Provenance only (rebind, don't mutate: copy() shares the origin object with the real occurrence).
-                aliased_variable.provenance = self._origin_of_version(aliased_variable, aliased_variable.provenance)
+                # Provenance only (rebind, don't mutate: copy() shares the provenance object with the real occurrence).
+                aliased_variable.provenance = self._provenance_of_version(aliased_variable, aliased_variable.provenance)
                 if aliased_variable not in all_variables:
                     undefined_variables.add(aliased_variable)
         return undefined_variables
 
-    def _origin_of_version(self, variable: Variable, fallback: Optional[VariableProvenance]) -> Optional[VariableProvenance]:
+    def _provenance_of_version(self, variable: Variable, fallback: Optional[VariableProvenance]) -> Optional[VariableProvenance]:
         """Provenance (evaluation-only metadata) for a synthesized occurrence of an aliased SSA version."""
         key = (variable.name, variable.ssa_label)
-        return synthesized_version_origin(
-            key, self._version_origins, self._lifted_origins, self._source_names.get(variable.name, set()), fallback
+        return synthesized_version_provenance(
+            key, self._version_provenances, self._lifted_provenances, self._source_names.get(variable.name, set()), fallback
         )
 
     def _insert_definition_if_undefined(
@@ -226,7 +226,7 @@ class InsertMissingDefinitions(PipelineStage):
         ssa_label_rhs_variable = self._get_ssa_label_of_rhs_variable(basicblock_for_definition, prev_ssa_labels)
         rhs_variable = variable.copy(ssa_label=ssa_label_rhs_variable, is_aliased=True)
         # rhs is a different SSA version than `variable`: give it its own provenance, not variable's
-        rhs_variable.provenance = self._origin_of_version(rhs_variable, variable.provenance)
+        rhs_variable.provenance = self._provenance_of_version(rhs_variable, variable.provenance)
 
         if self._memory_instruction_changes_variable(memory_instruction, rhs_variable):
             definition = Relation(variable, rhs_variable)

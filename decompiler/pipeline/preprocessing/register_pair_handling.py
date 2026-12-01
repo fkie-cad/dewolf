@@ -129,12 +129,12 @@ class RegisterPairHandling(PipelineStage):
         name_via: the halves' common chain (this stage runs before Coherence, so in practice ("dwarf",));
         if the halves agree on the name but were named differently, the name is dropped (conflict -> no name).
         """
-        origins = [half.provenance for half in register_pair]
-        origin = None
-        if all(o is not None and o.source is not None for o in origins):
-            if len({o.source for o in origins}) == 1 and len({o.name_via for o in origins}) == 1:
-                origin = VariableProvenance().named(origins[0].source, origins[0].name_via)
-        return Variable(f"loc_{counter}", register_pair.type, 0, provenance=origin)
+        high, low = register_pair.high.provenance, register_pair.low.provenance
+        provenance = None
+        if high is not None and low is not None and high.source is not None and (high.source, high.name_via) == (low.source, low.name_via):
+            # only the name: loc_N lives in both registers, the halves' location fields do not fit
+            provenance = VariableProvenance.of_source(high.source, high.name_via)
+        return Variable(f"loc_{counter}", register_pair.type, 0, provenance=provenance)
 
     def _replace_definition_of_register_pair(
         self, basic_block: BasicBlock, definition_of_register_pair: Assignment, replacement: Variable

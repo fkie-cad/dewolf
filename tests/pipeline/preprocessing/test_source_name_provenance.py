@@ -8,7 +8,7 @@ from decompiler.structures.pseudo.instructions import Assignment, Phi, Return
 from decompiler.structures.pseudo.operations import BinaryOperation, OperationType
 from decompiler.structures.pseudo.typing import Integer
 from decompiler.task import DecompilerTask
-from decompiler.util.name_inheritance import synthesized_version_origin
+from decompiler.util.name_inheritance import synthesized_version_provenance
 
 i32 = Integer.int32_t()
 
@@ -34,7 +34,7 @@ def naming(variable: Variable):
 
 def test_coherence_tags_filled_names_and_keeps_dwarf():
     """Unnamed versions of a consistently named base name get the name with ("coherence",); dwarf names stay ("dwarf",)."""
-    shared = VariableProvenance(value_address=0x10)  # unnamed origin shared by two occurrences of x#2 (as copy() does)
+    shared = VariableProvenance(value_address=0x10)  # unnamed provenance shared by two occurrences of x#2 (as copy() does)
     other = var("y", 0, provenance=shared)  # another SSA variable sharing that very object must stay untouched
     run_coherence(
         Assignment(x1 := var("x", 1, dwarf("count", value_address=0x8)), Constant(0, i32)),
@@ -164,31 +164,31 @@ def test_register_pair_replacement_name():
 
 
 def test_synthesized_version_prefers_existing_then_lifted_dwarf():
-    """A synthesized aliased version takes its own SSA version's origin: from the cfg, else from the lifter's DWARF lookup."""
+    """A synthesized aliased version takes its own SSA version's provenance: from the cfg, else from the lifter's DWARF lookup."""
     existing, lifted = dwarf("a"), dwarf("b", value_address=0x20)
-    assert synthesized_version_origin(("x", 1), {("x", 1): existing}, {("x", 1): lifted}, {SourceVariable("a")}, None) is existing
-    assert synthesized_version_origin(("x", 2), {}, {("x", 2): lifted}, {SourceVariable("a")}, None) is lifted
+    assert synthesized_version_provenance(("x", 1), {("x", 1): existing}, {("x", 1): lifted}, {SourceVariable("a")}, None) is existing
+    assert synthesized_version_provenance(("x", 2), {}, {("x", 2): lifted}, {SourceVariable("a")}, None) is lifted
 
 
 def test_synthesized_version_falls_back_to_coherence_with_lifted_address():
     """No DWARF name at this memory version: Coherence names it, keeping the lifter's storage and value_address."""
     lifted = VariableProvenance(storage=-36, value_address=0x20)
-    origin = synthesized_version_origin(("x", 2), {}, {("x", 2): lifted}, {SourceVariable("a")}, None)
-    assert (origin.source_name, origin.name_via, origin.storage, origin.value_address) == ("a", ("coherence",), -36, 0x20)
+    provenance = synthesized_version_provenance(("x", 2), {}, {("x", 2): lifted}, {SourceVariable("a")}, None)
+    assert (provenance.source_name, provenance.name_via, provenance.storage, provenance.value_address) == ("a", ("coherence",), -36, 0x20)
 
 
 def test_synthesized_version_conflict_is_unnamed_and_drops_foreign_name():
-    """Versions disagree: no name; a fallback (another version's origin) loses its name and value_address."""
+    """Versions disagree: no name; a fallback (another version's provenance) loses its name and value_address."""
     assert (
-        synthesized_version_origin(
+        synthesized_version_provenance(
             ("x", 2), {}, {("x", 2): (lifted := VariableProvenance(value_address=0x20))}, {SourceVariable("a"), SourceVariable("b")}, None
         )
         is lifted
     )
-    origin = synthesized_version_origin(
+    provenance = synthesized_version_provenance(
         ("x", 2), {}, {}, {SourceVariable("a"), SourceVariable("b")}, dwarf("a", storage=-36, value_address=0x8)
     )
-    assert (origin.source_name, origin.name_via, origin.storage, origin.value_address) == (None, (), -36, None)
+    assert (provenance.source_name, provenance.name_via, provenance.storage, provenance.value_address) == (None, (), -36, None)
 
 
 def test_coherence_skips_dwarf_ambiguous_version():
@@ -207,7 +207,7 @@ def test_coherence_skips_dwarf_ambiguous_version():
 def test_synthesized_version_ambiguous_gets_no_coherence_name():
     """DWARF was ambiguous at this memory version: no Coherence name for the synthesized version."""
     lifted = VariableProvenance(storage=-17, value_address=0x20, dwarf_ambiguous=True)
-    assert synthesized_version_origin(("x", 2), {}, {("x", 2): lifted}, {SourceVariable("a")}, None) is lifted
+    assert synthesized_version_provenance(("x", 2), {}, {("x", 2): lifted}, {SourceVariable("a")}, None) is lifted
 
 
 def test_synthesized_version_in_shared_storage_gets_no_coherence_name():
@@ -215,9 +215,9 @@ def test_synthesized_version_in_shared_storage_gets_no_coherence_name():
     lifted = VariableProvenance(
         storage=-36, value_address=0x20, dwarf_storage_names=frozenset({SourceVariable("a", 1), SourceVariable("b", 2)})
     )
-    assert synthesized_version_origin(("x", 2), {}, {("x", 2): lifted}, {SourceVariable("a")}, None) is lifted
+    assert synthesized_version_provenance(("x", 2), {}, {("x", 2): lifted}, {SourceVariable("a")}, None) is lifted
     single = VariableProvenance(storage=-36, value_address=0x20, dwarf_storage_names=frozenset({SourceVariable("a", 1)}))
-    assert synthesized_version_origin(("x", 2), {}, {("x", 2): single}, {SourceVariable("a")}, None).source_name == "a"
+    assert synthesized_version_provenance(("x", 2), {}, {("x", 2): single}, {SourceVariable("a")}, None).source_name == "a"
 
 
 def test_copy_rule_skips_dwarf_ambiguous_version():

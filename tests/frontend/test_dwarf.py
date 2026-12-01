@@ -445,7 +445,7 @@ def _shared_slot_resolver(scope_a, scope_b):
     return resolver
 
 
-def _stack_origin(value_address):
+def _stack_provenance(value_address):
     from decompiler.structures.pseudo.expressions import VariableProvenance
 
     return VariableProvenance(source_type="StackVariableSourceType", storage=-0x24, value_address=value_address, function=0x1000)
@@ -453,27 +453,27 @@ def _stack_origin(value_address):
 
 def test_shared_slot_is_resolved_by_lexical_scope():
     resolver = _shared_slot_resolver([(0x1010, 0x1020)], [(0x1020, 0x1030)])
-    assert resolver.source(_stack_origin(0x1018), "f") == _A
-    assert resolver.source(_stack_origin(0x1028), "f") == _B
+    assert resolver.source(_stack_provenance(0x1018), "f") == _A
+    assert resolver.source(_stack_provenance(0x1028), "f") == _B
 
 
 def test_shared_slot_outside_both_scopes_is_unnamed():
     resolver = _shared_slot_resolver([(0x1010, 0x1020)], [(0x1020, 0x1030)])
-    assert resolver.source(_stack_origin(0x1040), "f") is None
-    assert resolver.sources(_stack_origin(0x1040), "f") == set()
+    assert resolver.source(_stack_provenance(0x1040), "f") is None
+    assert resolver.sources(_stack_provenance(0x1040), "f") == set()
 
 
 def test_shared_slot_without_scopes_is_ambiguous():
     """Both variables match: never pick the first one, give no name."""
     resolver = _shared_slot_resolver(None, None)
-    assert resolver.source(_stack_origin(0x1018), "f") is None
-    assert resolver.sources(_stack_origin(0x1018), "f") == {_A, _B}
+    assert resolver.source(_stack_provenance(0x1018), "f") is None
+    assert resolver.sources(_stack_provenance(0x1018), "f") == {_A, _B}
 
 
 def test_shared_slot_without_address_is_ambiguous():
     """Without a value_address the scopes cannot rule a variable out."""
     resolver = _shared_slot_resolver([(0x1010, 0x1020)], [(0x1020, 0x1030)])
-    assert resolver.source(_stack_origin(None), "f") is None
+    assert resolver.source(_stack_provenance(None), "f") is None
 
 
 _SHARED_SLOT_SOURCE = """
@@ -517,8 +517,8 @@ class _AddressResolver:
     def __init__(self, names_at):
         self._names_at = names_at
 
-    def sources(self, origin, function_name, register_name=None):
-        return set(self._names_at.get(origin.value_address, ()))
+    def sources(self, provenance, function_name, register_name=None):
+        return set(self._names_at.get(provenance.value_address, ()))
 
 
 def _dwarf_names(names_at, value_address, uses):
@@ -574,7 +574,7 @@ def test_storage_sources_collects_every_variable_in_the_storage_ignoring_address
     assert resolver.storage_sources(stack, "unknown", reg) == frozenset()
 
 
-def replace_storage(origin, storage):
+def replace_storage(provenance, storage):
     from dataclasses import replace
 
-    return replace(origin, storage=storage)
+    return replace(provenance, storage=storage)

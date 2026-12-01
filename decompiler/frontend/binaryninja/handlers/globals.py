@@ -145,11 +145,11 @@ class GlobalHandler(Handler):
             initial_value=vinit_value,
             ssa_label=ssa_label,
             is_constant=addr_in_ro_section(self._view, addr),
-            provenance=self._dwarf_origin(addr),
+            provenance=self._dwarf_provenance(addr),
         )
         return self._lifted_globals[(addr, type)]
 
-    def _dwarf_origin(self, addr: int) -> Optional[VariableProvenance]:
+    def _dwarf_provenance(self, addr: int) -> Optional[VariableProvenance]:
         """Provenance carrying the DWARF source name of the global at ``addr``, or None if unknown.
 
         Consumed by ground-truth tooling; matching is by address, so it never affects lifted output.
@@ -160,7 +160,7 @@ class GlobalHandler(Handler):
             source = self._lifter.dwarf.global_source(addr, load_base)
         except Exception:
             return None
-        return VariableProvenance().named(source, ("dwarf",)) if source is not None else None
+        return VariableProvenance.of_source(source, ("dwarf",)) if source is not None else None
 
     def lift_global_variable(
         self,

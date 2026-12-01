@@ -43,7 +43,7 @@ class VariableHandler(Handler):
         )
         self._lifter.lift_variable = self.lift_variable
         self._lifter.lift_variable_ssa = self.lift_variable_ssa
-        self._lifter.aliased_version_origins = self.aliased_version_origins
+        self._lifter.aliased_version_provenances = self.aliased_version_provenances
 
     def lift_variable(
         self, variable: bVariable, is_aliased: bool = True, parent: Optional[MediumLevelILInstruction] = None, **kwargs
@@ -102,20 +102,20 @@ class VariableHandler(Handler):
                 def_address, has_real_def = definition.address, True
             else:
                 def_address = function  # version 0 / parameter: no defining instruction
-        origin = VariableProvenance(
+        provenance = VariableProvenance(
             source_type=source_type,
             storage=storage,
             function=function,
             has_real_def=has_real_def,
             value_address=self._value_address(def_address, definition if has_real_def else None),
         )
-        uses = self._use_addresses(bnv, ssa_variable, def_address, origin.value_address)
-        source, dwarf_ambiguous = self._resolve_source(origin, bnv, uses)
+        uses = self._use_addresses(bnv, ssa_variable, def_address, provenance.value_address)
+        source, dwarf_ambiguous = self._resolve_source(provenance, bnv, uses)
         try:
-            dwarf_storage_names = self._lifter.dwarf.storage_sources(origin, bnv.function.name, self._lifter.bv.arch.get_reg_name)
+            dwarf_storage_names = self._lifter.dwarf.storage_sources(provenance, bnv.function.name, self._lifter.bv.arch.get_reg_name)
         except Exception:
             dwarf_storage_names = frozenset()
-        return replace(origin.named(source, ("dwarf",)), dwarf_ambiguous=dwarf_ambiguous, dwarf_storage_names=dwarf_storage_names)
+        return replace(provenance.named(source, ("dwarf",)), dwarf_ambiguous=dwarf_ambiguous, dwarf_storage_names=dwarf_storage_names)
 
     def _value_address(self, def_address: Optional[int], definition) -> Optional[int]:
         """Return the first address at which the value defined at def_address is live.
@@ -160,15 +160,15 @@ class VariableHandler(Handler):
         except Exception:
             return False
 
-    def aliased_version_origins(self, function) -> Dict[Tuple[str, int], VariableProvenance]:
+    def aliased_version_provenances(self, function) -> Dict[Tuple[str, int], VariableProvenance]:
         """Provenance of each aliased variable at each memory version, also for versions only preprocessing creates."""
         try:
             ssa = function.mlil.ssa_form
             versions = {k for i in ssa.instructions for k in (i.ssa_memory_version, i.ssa_memory_version_after)}
-            origins = {(v.name, k): self._variable_provenance(v, SSAVariable(v, k)) for v in self._aliased(function) for k in versions}
+            provenances = {(v.name, k): self._variable_provenance(v, SSAVariable(v, k)) for v in self._aliased(function) for k in versions}
         except Exception:
             return {}
-        return {key: origin for key, origin in origins.items() if origin is not None}
+        return {key: provenance for key, provenance in provenances.items() if provenance is not None}
 
     def _is_aliased(self, bnv: bVariable) -> bool:
         """Return whether the variable lives in memory, i.e. its SSA versions are memory versions."""
@@ -189,36 +189,40 @@ class VariableHandler(Handler):
         except Exception:
             return None
 
-    def _resolve_source(self, origin: VariableProvenance, bnv: bVariable, uses: List[int] = ()) -> Tuple[Optional[SourceVariable], bool]:
+    def _resolve_source(
+        self, provenance: VariableProvenance, bnv: bVariable, uses: List[int] = ()
+    ) -> Tuple[Optional[SourceVariable], bool]:
         """Look up the matching C source variable for this variable via DWARF, and whether several DWARF variables matched."""
         try:
             function = bnv.function
             if function is None:
                 return None, False
-            sources = self._dwarf_sources(origin, function.name, uses)
+            sources = self._dwarf_sources(provenance, function.name, uses)
             if len(sources) == 1:
                 return next(iter(sources)), False
-            source = self._parameter_source_by_index(origin, bnv, function)
+            source = self._parameter_source_by_index(provenance, bnv, function)
             return source, source is None and len(sources) > 1
         except Exception:
             return None, False
 
-    def _dwarf_sources(self, origin: VariableProvenance, function_name: str, uses: List[int]) -> Set[SourceVariable]:
+    def _dwarf_sources(self, provenance: VariableProvenance, function_name: str, uses: List[int]) -> Set[SourceVariable]:
         """Source variables DWARF places in the storage at value_address and at every use address.
 
         One value, so every address must agree: the result is the intersection of the matches. An address
         without any match is a DWARF gap and ignored; disagreeing addresses return all names (ambiguous).
         """
         matches = []
-        for address in (origin.value_address, *uses):
-            sources = self._lifter.dwarf.sources(replace(origin, value_address=address), function_name, self._lifter.bv.arch.get_reg_name)
+        for address in (provenance.value_address, *uses):
+            sources = self._lifter.dwarf.sources(
+                replace(provenance, value_address=address), function_name, self._lifter.bv.arch.get_reg_name
+            )
             if sources:
                 matches.append(sources)
         if not matches:
             return set()
         return set.intersection(*matches) or set.union(*matches)
 
-    def _parameter_source_by_index(self, origin: VariableProvenance, bnv: bVariable, function) -> Optional[SourceVariable]:
+    def _parameter_source_by_index(self, provenance: VariableProvenance, bnv: bVariable, function) -> Optional[SourceVariable]:
         """Name a register parameter by its position among the function's parameters.
 
         Applies to register-typed parameters. Binary Ninja resolves the calling convention, so the
@@ -227,7 +231,7 @@ class VariableHandler(Handler):
         equality, so this fires for the parameter itself and not for later reuses of the same register;
         the count-equality guard lives in DwarfVariableResolver.parameter_by_index.
         """
-        if origin.source_type != "RegisterVariableSourceType":
+        if provenance.source_type != "RegisterVariableSourceType":
             return None
         parameters = list(function.parameter_vars)
         for index, parameter in enumerate(parameters):

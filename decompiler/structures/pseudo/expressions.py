@@ -89,6 +89,11 @@ class VariableProvenance:
             return replace(self, source_name=None, source_id=None, name_via=())
         return replace(self, source_name=source.name, source_id=source.die_offset, name_via=name_via)
 
+    @classmethod
+    def of_source(cls, source: SourceVariable, name_via: Tuple[str, ...]) -> VariableProvenance:
+        """A provenance that only names the given source variable (no location fields)."""
+        return cls(source_name=source.name, source_id=source.die_offset, name_via=name_via)
+
 
 class DataflowObject(ABC):
     """Interface for data-flow relevant objects."""

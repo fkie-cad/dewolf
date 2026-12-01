@@ -79,6 +79,6 @@ def test_no_source_variable_is_honest_none(frontend):
 def test_source_name_survives_copy(frontend):
     """copy() carries source_name over - the propagation point used by out-of-SSA renaming."""
     names = _source_names(_variables(frontend, "test1"))
-    origin = names["a"]
-    carrier = Variable("x", provenance=origin)
+    provenance = names["a"]
+    carrier = Variable("x", provenance=provenance)
     assert carrier.copy().provenance.source_name == "a"

@@ -24,10 +24,10 @@ def ssa_key(variable: Variable) -> SsaKey:
 
 def name_chain_of(variable: Variable) -> Optional[NameChain]:
     """(source variable, name_via) of the variable, or None if unnamed."""
-    origin = variable.provenance
-    if origin is None or origin.source is None:
+    provenance = variable.provenance
+    if provenance is None or provenance.source is None:
         return None
-    return origin.source, origin.name_via
+    return provenance.source, provenance.name_via
 
 
 def is_name_target(expression: DataflowObject) -> bool:
@@ -61,7 +61,12 @@ def collect_occurrences(instructions: Iterable) -> Dict[SsaKey, List[Variable]]:
     return occurrences
 
 
-def synthesized_version_origin(
+def provenance_with_source(base: Optional[VariableProvenance], source: SourceVariable, name_via: Tuple[str, ...]) -> VariableProvenance:
+    """base named with the source variable, or a new provenance with only the name if there is no base."""
+    return base.named(source, name_via) if base is not None else VariableProvenance.of_source(source, name_via)
+
+
+def synthesized_version_provenance(
     key: SsaKey,
     existing: Dict[SsaKey, VariableProvenance],
     lifted: Dict[SsaKey, VariableProvenance],
@@ -76,15 +81,15 @@ def synthesized_version_origin(
       or places several source variables in the storage;
     - otherwise unnamed.
     """
-    if (origin := existing.get(key)) is not None:
-        return origin
+    if (provenance := existing.get(key)) is not None:
+        return provenance
     unnamed = lifted.get(key)
     if unnamed is not None and unnamed.source_name is not None:
         return unnamed
-    if unnamed is None and fallback is not None:  # another version's origin: keep storage, drop its value_address and name
+    if unnamed is None and fallback is not None:  # another version's provenance: keep storage, drop its value_address and name
         unnamed = replace(fallback.named(None, ()), value_address=None, dwarf_ambiguous=False)
     if len(names) == 1 and not (unnamed is not None and (unnamed.dwarf_ambiguous or len(unnamed.dwarf_storage_names) > 1)):
-        return (unnamed or VariableProvenance()).named(next(iter(names)), ("coherence",))
+        return provenance_with_source(unnamed, next(iter(names)), ("coherence",))
     return unnamed
 
 
@@ -144,9 +149,9 @@ def apply_names(instructions: Iterable, names: Dict[SsaKey, NameChain], blocked:
         if any(instance.provenance is not None and instance.provenance.dwarf_ambiguous for instance in instances):
             continue  # DWARF saw several source variables here
         base = next((instance.provenance for instance in instances if instance.provenance is not None), None)
-        origin = (base or VariableProvenance()).named(source, chain)
+        provenance = provenance_with_source(base, source, chain)
         for instance in instances:
-            instance.provenance = origin
+            instance.provenance = provenance
         named.append(key)
     return named
 

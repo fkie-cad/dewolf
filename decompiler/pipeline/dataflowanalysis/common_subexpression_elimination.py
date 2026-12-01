@@ -499,8 +499,7 @@ class CommonSubexpressionElimination(PipelineStage):
                     replacement, replacee, (usage.instruction for usage in definition_generator.usages[replacee])
                 )
             ):
-                # evaluation-only provenance; not part of Variable identity, never rendered
-                replacement.provenance = VariableProvenance().named(*name_chain)
+                replacement.provenance = VariableProvenance.of_source(*name_chain)
             try:
                 definition_generator.define(replacee, replacement)
                 info(f"[{self.name}] Eliminated {replacee} with {replacement}")

@@ -73,15 +73,15 @@ class LiftedLocation:
     register_name: Optional[str]  # architecture register name, for register variables
 
     @classmethod
-    def from_provenance(cls, origin, resolve_register) -> LiftedLocation:
+    def from_provenance(cls, provenance, resolve_register) -> LiftedLocation:
         """Build a LiftedLocation from a variable's provenance.
 
-        :param origin: the variable's VariableProvenance (must have a non-None storage)
+        :param provenance: the variable's VariableProvenance (must have a non-None storage)
         :param resolve_register: callable BN-register-index -> name, used only for register variables
         """
-        is_register = origin.source_type == _REGISTER_SOURCE_TYPE
-        register_name = resolve_register(origin.storage) if (is_register and resolve_register) else None
-        return cls(origin.source_type == _STACK_SOURCE_TYPE, is_register, origin.storage, register_name)
+        is_register = provenance.source_type == _REGISTER_SOURCE_TYPE
+        register_name = resolve_register(provenance.storage) if (is_register and resolve_register) else None
+        return cls(provenance.source_type == _STACK_SOURCE_TYPE, is_register, provenance.storage, register_name)
 
 
 class StorageLocation(ABC):
@@ -527,25 +527,25 @@ class DwarfVariableResolver:
             address -= load_base - self._image_base
         return self._globals.get(address)
 
-    def source(self, origin, function_name: str, register_name=None) -> Optional[SourceVariable]:
+    def source(self, provenance, function_name: str, register_name=None) -> Optional[SourceVariable]:
         """Return the C source variable matching a lifted variable's provenance, or None if none or several match."""
-        sources = self.sources(origin, function_name, register_name)
+        sources = self.sources(provenance, function_name, register_name)
         return next(iter(sources)) if len(sources) == 1 else None  # several source variables match: ambiguous, no name
 
-    def sources(self, origin, function_name: str, register_name=None) -> Set[SourceVariable]:
+    def sources(self, provenance, function_name: str, register_name=None) -> Set[SourceVariable]:
         """Return all C source variables matching a lifted variable's provenance.
 
-        :param origin: the variable's VariableProvenance (source_type, storage, value_address, function)
+        :param provenance: the variable's VariableProvenance (source_type, storage, value_address, function)
         :param function_name: the (BN) function name the variable belongs to
         :param register_name: callable BN-register-index -> name, for register variables
         """
-        if origin is None or origin.storage is None:
+        if provenance is None or provenance.storage is None:
             return set()
         function = self._functions.get(function_name)
         if function is None:
             return set()
-        lifted = LiftedLocation.from_provenance(origin, register_name)
-        dwarf_address = self._dwarf_address(origin, function.low_pc)
+        lifted = LiftedLocation.from_provenance(provenance, register_name)
+        dwarf_address = self._dwarf_address(provenance, function.low_pc)
         sources = set()
         for variable in function.variables:
             storage = variable.location.storage_at(dwarf_address)
@@ -553,14 +553,14 @@ class DwarfVariableResolver:
                 sources.add(variable.source)
         return sources
 
-    def storage_sources(self, origin, function_name: str, register_name=None) -> FrozenSet[SourceVariable]:
-        """Return all source variables DWARF places in the origin's storage anywhere in the function (any address or scope)."""
-        if origin is None or origin.storage is None:
+    def storage_sources(self, provenance, function_name: str, register_name=None) -> FrozenSet[SourceVariable]:
+        """Return all source variables DWARF places in the provenance's storage anywhere in the function (any address or scope)."""
+        if provenance is None or provenance.storage is None:
             return frozenset()
         function = self._functions.get(function_name)
         if function is None:
             return frozenset()
-        lifted = LiftedLocation.from_provenance(origin, register_name)
+        lifted = LiftedLocation.from_provenance(provenance, register_name)
         return frozenset(
             variable.source for variable in function.variables if any(storage.matches(lifted) for storage in _storages(variable.location))
         )
@@ -581,11 +581,11 @@ class DwarfVariableResolver:
         return None
 
     @staticmethod
-    def _dwarf_address(origin, low_pc: int) -> Optional[int]:
+    def _dwarf_address(provenance, low_pc: int) -> Optional[int]:
         """Translate the address where the variable's value is live into the corresponding DWARF address, or None."""
-        if origin.value_address is None or origin.function is None:
+        if provenance.value_address is None or provenance.function is None:
             return None  # location lists cannot match, fixed locations still can
-        return origin.value_address - (origin.function - low_pc)  # BN address -> DWARF address
+        return provenance.value_address - (provenance.function - low_pc)  # BN address -> DWARF address
 
 
 def _parse_dwarf(path: str) -> Dict[str, DwarfFunction]:
