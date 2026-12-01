@@ -131,9 +131,9 @@ class RegisterPairHandling(PipelineStage):
         """
         origins = [half.provenance for half in register_pair]
         origin = None
-        if all(o is not None and o.source_name is not None for o in origins):
-            if len({o.source_name for o in origins}) == 1 and len({o.name_via for o in origins}) == 1:
-                origin = VariableProvenance(source_name=origins[0].source_name, name_via=origins[0].name_via)
+        if all(o is not None and o.source is not None for o in origins):
+            if len({o.source for o in origins}) == 1 and len({o.name_via for o in origins}) == 1:
+                origin = VariableProvenance().named(origins[0].source, origins[0].name_via)
         return Variable(f"loc_{counter}", register_pair.type, 0, provenance=origin)
 
     def _replace_definition_of_register_pair(

@@ -14,6 +14,7 @@ from .expressions import (
     Tag,
     UnknownExpression,
     Variable,
+    SourceVariable,
     VariableProvenance,
 )
 from .instructions import (

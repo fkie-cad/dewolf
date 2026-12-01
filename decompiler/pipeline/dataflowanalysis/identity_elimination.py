@@ -12,7 +12,15 @@ from decompiler.structures.graphs.cfg import BasicBlock
 from decompiler.structures.pseudo.expressions import Constant, GlobalVariable, UnknownExpression, Variable
 from decompiler.structures.pseudo.instructions import Assignment, BaseAssignment, Instruction, Phi, Relation
 from decompiler.task import DecompilerTask
-from decompiler.util.name_inheritance import NameCandidates, PropagatedValueRegistry, apply_names, collect_occurrences, is_name_target, name_chain_of, ssa_key
+from decompiler.util.name_inheritance import (
+    NameCandidates,
+    PropagatedValueRegistry,
+    apply_names,
+    collect_occurrences,
+    is_name_target,
+    name_chain_of,
+    ssa_key,
+)
 from networkx import DiGraph, node_disjoint_paths, weakly_connected_components
 from networkx.exception import NetworkXNoPath
 
@@ -322,7 +330,10 @@ class _IdentitySourceNames:
         registry = getattr(task, "propagated_source_values", None)
         self._registry = registry if isinstance(registry, PropagatedValueRegistry) else None
         # names before any merge (the replaced variables vanish during the stage)
-        self._names = {key: {nc for v in occurrences if (nc := name_chain_of(v)) is not None} for key, occurrences in collect_occurrences(task.graph.instructions).items()}
+        self._names = {
+            key: {nc for v in occurrences if (nc := name_chain_of(v)) is not None}
+            for key, occurrences in collect_occurrences(task.graph.instructions).items()
+        }
         self._candidates = NameCandidates()
 
     def note_merge(self, identity_group: Set[Variable], replacement) -> None:
@@ -341,7 +352,7 @@ class _IdentitySourceNames:
             self._registry.conflicts |= self._candidates.conflicts()
             blocked = self._registry.conflicts
         for key in apply_names(self._task.graph.instructions, names := self._candidates.resolve(), blocked):
-            info(f"[identity-elimination] {key[0]}#{key[1]} inherits source name '{names[key][0]}' via identity")
+            info(f"[identity-elimination] {key[0]}#{key[1]} inherits source name '{names[key][0].name}' via identity")
 
 
 class IdentityElimination(PipelineStage):

@@ -191,7 +191,7 @@ class _CseSourceNames:
             self._registry.conflicts |= self._candidates.conflicts()
             blocked = self._registry.conflicts
         for key in apply_names(self._cfg.instructions, names := self._candidates.resolve(), blocked):
-            info(f"[common-subexpression-elimination] {key[0]}#{key[1]} inherits source name '{names[key][0]}' via cse")
+            info(f"[common-subexpression-elimination] {key[0]}#{key[1]} inherits source name '{names[key][0].name}' via cse")
 
 
 class ExistingSubexpressionReplacer:
@@ -500,7 +500,7 @@ class CommonSubexpressionElimination(PipelineStage):
                 )
             ):
                 # evaluation-only provenance; not part of Variable identity, never rendered
-                replacement.provenance = VariableProvenance(source_name=name_chain[0], name_via=name_chain[1])
+                replacement.provenance = VariableProvenance().named(*name_chain)
             try:
                 definition_generator.define(replacee, replacement)
                 info(f"[{self.name}] Eliminated {replacee} with {replacement}")

@@ -157,10 +157,10 @@ class GlobalHandler(Handler):
         """
         try:
             load_base = self._view.start if self._view is not None else None
-            source_name = self._lifter.dwarf.global_source_name(addr, load_base)
+            source = self._lifter.dwarf.global_source(addr, load_base)
         except Exception:
             return None
-        return VariableProvenance(source_name=source_name, name_via=("dwarf",)) if source_name is not None else None
+        return VariableProvenance().named(source, ("dwarf",)) if source is not None else None
 
     def lift_global_variable(
         self,

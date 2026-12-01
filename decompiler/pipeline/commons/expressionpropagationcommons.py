@@ -223,7 +223,7 @@ class ExpressionPropagationBase(PipelineStage, ABC):
             self._name_registry.conflicts |= candidates.conflicts()
             blocked = self._name_registry.conflicts
         for key in apply_names(cfg.instructions, inherited, blocked):
-            logging.info(f"[{self.name}] {key[0]}#{key[1]} inherits source name '{inherited[key][0]}' via propagation")
+            logging.info(f"[{self.name}] {key[0]}#{key[1]} inherits source name '{inherited[key][0].name}' via propagation")
             if self._name_registry is not None:
                 self._name_registry.names.setdefault(key, inherited[key])
         self._propagated_copies = []

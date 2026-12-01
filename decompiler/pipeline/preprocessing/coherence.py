@@ -1,14 +1,13 @@
 """Module implementing frontend data harmonization."""
 
 from collections import defaultdict
-from dataclasses import replace
 from itertools import chain
 from logging import info
 from typing import DefaultDict, Dict, Iterator, List, Optional, Set, Tuple
 
 from decompiler.pipeline.stage import PipelineStage
 from decompiler.structures.graphs.cfg import ControlFlowGraph
-from decompiler.structures.pseudo.expressions import Variable, VariableProvenance
+from decompiler.structures.pseudo.expressions import SourceVariable, Variable, VariableProvenance
 from decompiler.structures.pseudo.instructions import Assignment
 from decompiler.task import DecompilerTask
 from decompiler.util.name_inheritance import iter_variable_occurrences
@@ -94,12 +93,12 @@ class Coherence(PipelineStage):
         An unnamed occurrence of an already named version (same SSA variable) is bound to that version's origin.
         """
         for variable_name, versions in variables.items():
-            source_names = {self._source_name(instance) for instances in versions.values() for instance in instances} - {None}
-            if len(source_names) != 1:
+            sources = {self._source(instance) for instances in versions.values() for instance in instances} - {None}
+            if len(sources) != 1:
                 continue
-            (source_name,) = source_names
+            (source,) = sources
             for instances in versions.values():
-                named = [instance for instance in instances if self._source_name(instance) is not None]
+                named = [instance for instance in instances if self._source(instance) is not None]
                 if not named and self._dwarf_ambiguous(instances):
                     continue  # DWARF saw several source variables here: not 100% sure, so no name
                 if not named and self._shared_storage(instances):
@@ -108,14 +107,11 @@ class Coherence(PipelineStage):
                     origin = named[0].provenance
                 else:
                     base = next((instance.provenance for instance in instances if instance.provenance is not None), None)
-                    if base is None:
-                        origin = VariableProvenance(source_name=source_name, name_via=("coherence",))
-                    else:
-                        origin = replace(base, source_name=source_name, name_via=("coherence",))
+                    origin = (base or VariableProvenance()).named(source, ("coherence",))
                 for instance in instances:
-                    if self._source_name(instance) is None:
+                    if self._source(instance) is None:
                         instance.provenance = origin
-            info(f"[{self.name}] Harmonized source name of {variable_name} to '{source_name}' across its versions.")
+            info(f"[{self.name}] Harmonized source name of {variable_name} to '{source.name}' across its versions.")
 
     def infer_source_names_from_copies(self, cfg: ControlFlowGraph, variables: Dict[str, Dict[int, List[Variable]]]) -> None:
         """Name an unnamed SSA variable from a plain copy with a named one: name_via=("copy",).
@@ -127,12 +123,12 @@ class Coherence(PipelineStage):
         conflict -> no name). Only names existing before this step (dwarf / coherence) are used as
         sources, so inference is one hop and never chains. Existing names are never overwritten.
         """
-        known: Dict[Tuple[str, Optional[int]], Optional[str]] = {
-            (name, ssa_label): self._version_source_name(instances)
+        known: Dict[Tuple[str, Optional[int]], Optional[SourceVariable]] = {
+            (name, ssa_label): self._version_source(instances)
             for name, versions in variables.items()
             for ssa_label, instances in versions.items()
         }
-        candidates: DefaultDict[Tuple[str, Optional[int]], Set[str]] = defaultdict(set)
+        candidates: DefaultDict[Tuple[str, Optional[int]], Set[SourceVariable]] = defaultdict(set)
         for instruction in cfg.instructions:
             if not self._is_plain_copy(instruction):
                 continue
@@ -148,20 +144,17 @@ class Coherence(PipelineStage):
         for (name, ssa_label), names in candidates.items():
             if len(names) != 1:
                 continue
-            (source_name,) = names
+            (source,) = names
             instances = variables[name][ssa_label]
-            if any(self._source_name(instance) is not None for instance in instances) or self._dwarf_ambiguous(instances):
+            if any(self._source(instance) is not None for instance in instances) or self._dwarf_ambiguous(instances):
                 continue
             if self._has_storage_names(instances):
                 continue  # DWARF uses this storage for a source variable: a copy name is only safe for pure temporaries
             base = next((instance.provenance for instance in instances if instance.provenance is not None), None)
-            if base is None:
-                origin = VariableProvenance(source_name=source_name, name_via=("copy",))
-            else:
-                origin = replace(base, source_name=source_name, name_via=("copy",))
+            origin = (base or VariableProvenance()).named(source, ("copy",))
             for instance in instances:
                 instance.provenance = origin
-            info(f"[{self.name}] Named {name}#{ssa_label} '{source_name}' from a copy.")
+            info(f"[{self.name}] Named {name}#{ssa_label} '{source.name}' from a copy.")
 
     @staticmethod
     def _is_plain_copy(instruction) -> bool:
@@ -184,12 +177,12 @@ class Coherence(PipelineStage):
         return any(instance.provenance is not None and instance.provenance.dwarf_ambiguous for instance in instances)
 
     @staticmethod
-    def _source_name(variable: Variable) -> Optional[str]:
-        return variable.provenance.source_name if variable.provenance is not None else None
+    def _source(variable: Variable) -> Optional[SourceVariable]:
+        return variable.provenance.source if variable.provenance is not None else None
 
-    def _version_source_name(self, instances: List[Variable]) -> Optional[str]:
-        """The source name of one SSA variable, or None if unnamed or (defensively) its occurrences disagree."""
-        names = {self._source_name(instance) for instance in instances} - {None}
+    def _version_source(self, instances: List[Variable]) -> Optional[SourceVariable]:
+        """The source variable of one SSA variable, or None if unnamed or (defensively) its occurrences disagree."""
+        names = {self._source(instance) for instance in instances} - {None}
         return names.pop() if len(names) == 1 else None
 
     def _collect_all_occurrences(self, cfg: ControlFlowGraph) -> Dict[str, Dict[Optional[int], List[Variable]]]:

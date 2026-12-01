@@ -8,7 +8,7 @@ The decompiled IR itself must not change because of names.
 from decompiler.pipeline.dataflowanalysis import CommonSubexpressionElimination, DeadCodeElimination, ExpressionPropagation
 from decompiler.pipeline.dataflowanalysis.identity_elimination import IdentityElimination
 from decompiler.structures.graphs.cfg import BasicBlock, ControlFlowGraph, FalseCase, TrueCase
-from decompiler.structures.pseudo.expressions import Constant, Variable, VariableProvenance
+from decompiler.structures.pseudo.expressions import Constant, SourceVariable, Variable, VariableProvenance
 from decompiler.structures.pseudo.instructions import Assignment, Branch, Return
 from decompiler.structures.pseudo.operations import BinaryOperation, Condition, OperationType
 from decompiler.structures.pseudo.typing import Integer
@@ -48,7 +48,8 @@ def _names(cfg):
     result = {}
     for (name, label), occurrences in collect_occurrences(cfg.instructions).items():
         result[f"{name}#{label}"] = {
-            (v.provenance.source_name, v.provenance.name_via) if v.provenance is not None and v.provenance.source_name else None for v in occurrences
+            (v.provenance.source_name, v.provenance.name_via) if v.provenance is not None and v.provenance.source_name else None
+            for v in occurrences
         }
     return result
 
@@ -71,7 +72,9 @@ def test_propagation_inherits_name_of_replaced_variable():
 
 
 def test_propagation_extends_inferred_chain():
-    cfg = _single_block([Assignment(_var("dist", 1, "dist", ("coherence",)), _var("p", 0)), Return([_var("dist", 1, "dist", ("coherence",))])])
+    cfg = _single_block(
+        [Assignment(_var("dist", 1, "dist", ("coherence",)), _var("p", 0)), Return([_var("dist", 1, "dist", ("coherence",))])]
+    )
     ExpressionPropagation().run(_task(cfg))
     assert _names(cfg)["p#0"] == {("dist", ("coherence", "propagation"))}
 
@@ -183,7 +186,7 @@ def test_existing_subexpression_replacement_inherits_from_registry():
     cfg = _branching_cfg([Assignment(_var("z", 1), _sub(_var("a", 0), _var("b", 0)))], occurrence, _var("z", 1))
     task = _task(cfg)
     task.propagated_source_values.register(occurrence, [("lead", 1)])
-    task.propagated_source_values.names[("lead", 1)] = ("lead", ("dwarf",))
+    task.propagated_source_values.names[("lead", 1)] = (SourceVariable("lead"), ("dwarf",))
     CommonSubexpressionElimination().run(task)
     assert str(cfg.nodes[0].instructions[-1]) == "if(z#1 < 0x0)"
     assert _names(cfg)["z#1"] == {("lead", ("dwarf", "cse"))}
@@ -196,7 +199,7 @@ def test_registry_ignored_while_replaced_variable_still_exists():
     task = _task(cfg)
     for occurrence in (first, second):
         task.propagated_source_values.register(occurrence, [("lead", 1)])
-    task.propagated_source_values.names[("lead", 1)] = ("lead", ("dwarf",))
+    task.propagated_source_values.names[("lead", 1)] = (SourceVariable("lead"), ("dwarf",))
     CommonSubexpressionElimination().run(task)
     assert _names(cfg)["c0#0"] == {None}
 

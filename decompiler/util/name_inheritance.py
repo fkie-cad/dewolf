@@ -16,12 +16,12 @@ from collections import defaultdict
 from dataclasses import replace
 from typing import Callable, DefaultDict, Dict, FrozenSet, Iterable, Iterator, List, Optional, Set, Tuple
 
-from decompiler.structures.pseudo.expressions import DataflowObject, Expression, Variable, VariableProvenance
+from decompiler.structures.pseudo.expressions import DataflowObject, Expression, SourceVariable, Variable, VariableProvenance
 from decompiler.structures.pseudo.instructions import Phi
 from decompiler.structures.pseudo.operations import Call, OperationType, UnaryOperation
 
 SsaKey = Tuple[str, Optional[int]]
-NameChain = Tuple[str, Tuple[str, ...]]  # (source_name, name_via)
+NameChain = Tuple[SourceVariable, Tuple[str, ...]]  # (source variable, name_via)
 
 
 def ssa_key(variable: Variable) -> SsaKey:
@@ -30,11 +30,11 @@ def ssa_key(variable: Variable) -> SsaKey:
 
 
 def name_chain_of(variable: Variable) -> Optional[NameChain]:
-    """(source_name, name_via) of the variable, or None if it carries no source name."""
+    """(source variable, name_via) of the variable, or None if it carries no source name."""
     origin = variable.provenance
-    if origin is None or origin.source_name is None:
+    if origin is None or origin.source is None:
         return None
-    return origin.source_name, origin.name_via
+    return origin.source, origin.name_via
 
 
 def is_name_target(expression: DataflowObject) -> bool:
@@ -76,8 +76,8 @@ def synthesized_version_origin(
     key: SsaKey,
     existing: Dict[SsaKey, VariableProvenance],
     lifted: Dict[SsaKey, VariableProvenance],
-    names: Set[str],
-    fallback: Optional[VariableProvenance]
+    names: Set[SourceVariable],
+    fallback: Optional[VariableProvenance],
 ) -> Optional[VariableProvenance]:
     """Provenance for an aliased SSA version created in preprocessing (mem-phi conversion, missing definitions).
 
@@ -93,9 +93,9 @@ def synthesized_version_origin(
     if unnamed is not None and unnamed.source_name is not None:
         return unnamed
     if unnamed is None and fallback is not None:  # another version's origin: keep storage, drop its value_address and name
-        unnamed = replace(fallback, value_address=None, source_name=None, name_via=(), dwarf_ambiguous=False)
+        unnamed = replace(fallback.named(None, ()), value_address=None, dwarf_ambiguous=False)
     if len(names) == 1 and not (unnamed is not None and (unnamed.dwarf_ambiguous or len(unnamed.dwarf_storage_names) > 1)):
-        return replace(unnamed or VariableProvenance(), source_name=next(iter(names)), name_via=("coherence",))
+        return (unnamed or VariableProvenance()).named(next(iter(names)), ("coherence",))
     return unnamed
 
 
@@ -120,12 +120,12 @@ class NameCandidates:
         return {target: name_chain for target, candidates in self._candidates.items() if (name_chain := resolve_candidates(candidates))}
 
     def conflicts(self) -> Set[SsaKey]:
-        """Targets with candidates that disagree on the name."""
+        """Targets with candidates that disagree on the source variable."""
         return {target for target, candidates in self._candidates.items() if len({name for name, _ in candidates}) > 1}
 
 
 def resolve_candidates(candidates: Iterable[NameChain]) -> Optional[NameChain]:
-    """The unique name among the candidates (with a deterministically chosen chain), or None on conflict / no candidate."""
+    """The unique source variable among the candidates (with a deterministically chosen chain), or None on conflict / no candidate."""
     candidates = list(candidates)
     names = {name for name, _ in candidates}
     if len(names) != 1:
@@ -148,7 +148,7 @@ def apply_names(instructions: Iterable, names: Dict[SsaKey, NameChain], blocked:
     occurrences = collect_occurrences(instructions)
     blocked = set(blocked)
     named: List[SsaKey] = []
-    for key, (source_name, chain) in names.items():
+    for key, (source, chain) in names.items():
         if key in blocked:
             continue
         instances = occurrences.get(key, [])
@@ -159,10 +159,7 @@ def apply_names(instructions: Iterable, names: Dict[SsaKey, NameChain], blocked:
         if any(instance.provenance is not None and instance.provenance.dwarf_ambiguous for instance in instances):
             continue  # DWARF saw several source variables here
         base = next((instance.provenance for instance in instances if instance.provenance is not None), None)
-        if base is None:
-            origin = VariableProvenance(source_name=source_name, name_via=chain)
-        else:
-            origin = replace(base, source_name=source_name, name_via=chain)
+        origin = (base or VariableProvenance()).named(source, chain)
         for instance in instances:
             instance.provenance = origin
         named.append(key)
@@ -196,7 +193,7 @@ class PropagatedValueRegistry:
     propagation (transfer()) and to value-preserving rewrites of a registered expression (same_value(), used by
     expression simplification). Strong references are held so ids are never reused.
 
-    `names` holds the (source_name, name_via) of a replaced variable as known to propagation (its own name, or a name it
+    `names` holds the (source variable, name_via) of a replaced variable as known to propagation (its own name, or a name it
     inherited at the end of a propagation stage). `conflicts` holds variables for which a stage found conflicting name
     candidates; later stages must not name them (a known conflict is not resolved by a later, partial view).
     """

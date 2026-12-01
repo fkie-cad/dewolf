@@ -12,6 +12,7 @@ from decompiler.structures.pseudo.expressions import (
     NotUseableConstant,
     RegisterPair,
     Symbol,
+    SourceVariable,
     Variable,
     VariableProvenance,
 )
@@ -129,6 +130,17 @@ class TestVariableProvenance:
     def test_global_variable_copy_keeps_provenance(self):
         variable = GlobalVariable("g", i32, Constant(0, i32), ssa_label=1, provenance=self.provenance)
         assert variable.copy().provenance == self.provenance
+
+    def test_source_is_name_and_die_offset(self):
+        assert VariableProvenance().source is None
+        assert VariableProvenance(source_name="i", source_id=0x10).source == SourceVariable("i", 0x10)
+        assert SourceVariable("i", 0x10) != SourceVariable("i", 0x20)
+
+    def test_named_sets_and_clears_the_source(self):
+        named = VariableProvenance(storage=-8).named(SourceVariable("i", 0x10), ("dwarf",))
+        assert (named.source_name, named.source_id, named.name_via, named.storage) == ("i", 0x10, ("dwarf",), -8)
+        unnamed = named.named(None, ("dwarf",))
+        assert (unnamed.source_name, unnamed.source_id, unnamed.name_via, unnamed.storage) == (None, None, (), -8)
 
     def test_frozen(self):
         with pytest.raises(dataclasses.FrozenInstanceError):

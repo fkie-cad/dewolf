@@ -4,7 +4,7 @@ from typing import Dict, List, Optional, Set, Tuple
 
 from decompiler.pipeline.stage import PipelineStage
 from decompiler.structures.graphs.cfg import ControlFlowGraph
-from decompiler.structures.pseudo.expressions import GlobalVariable, Variable, VariableProvenance
+from decompiler.structures.pseudo.expressions import GlobalVariable, SourceVariable, Variable, VariableProvenance
 from decompiler.structures.pseudo.instructions import MemPhi, Phi
 from decompiler.task import DecompilerTask
 from decompiler.util.name_inheritance import synthesized_version_origin
@@ -17,7 +17,7 @@ class MemPhiConverter(PipelineStage):
         self._cfg: ControlFlowGraph
         self._aliased_variables: Set[Variable]
         self._version_origins: Dict[Tuple[str, Optional[int]], VariableProvenance] = {}
-        self._source_names: Dict[str, Set[str]] = {}
+        self._source_names: Dict[str, Set[SourceVariable]] = {}
         self._lifted_origins: Dict[Tuple[str, int], VariableProvenance] = {}
 
     def run(self, task: DecompilerTask):
@@ -51,13 +51,13 @@ class MemPhiConverter(PipelineStage):
         """
         self._aliased_variables = set()
         self._version_origins = {}
-        source_names: Dict[str, Set[str]] = defaultdict(set)
+        source_names: Dict[str, Set[SourceVariable]] = defaultdict(set)
         for instruction in self._cfg.instructions:
             for variable in chain(instruction.requirements, instruction.definitions):
                 if not variable.is_aliased:
                     continue
-                if variable.provenance is not None and variable.provenance.source_name is not None:
-                    source_names[variable.name].add(variable.provenance.source_name)
+                if variable.provenance is not None and variable.provenance.source is not None:
+                    source_names[variable.name].add(variable.provenance.source)
                     self._version_origins.setdefault((variable.name, variable.ssa_label), variable.provenance)
                 var_copy = variable.copy()
                 var_copy.unsubscript()
@@ -91,7 +91,9 @@ class MemPhiConverter(PipelineStage):
         for phi in phis:
             for variable in chain([phi.destination], phi.value.operands):
                 key = (variable.name, variable.ssa_label)
-                variable.provenance = synthesized_version_origin(key, self._version_origins, self._lifted_origins, self._source_names[variable.name], variable.provenance)
+                variable.provenance = synthesized_version_origin(
+                    key, self._version_origins, self._lifted_origins, self._source_names[variable.name], variable.provenance
+                )
 
     def _remove_all_mem_phis(self) -> None:
         """

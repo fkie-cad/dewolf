@@ -7,7 +7,7 @@ from typing import DefaultDict, Dict, List, Optional, Set, Tuple, Union
 from decompiler.pipeline.stage import PipelineStage
 from decompiler.structures.graphs.cfg import BasicBlock, ControlFlowGraph
 from decompiler.structures.pointers import Pointers
-from decompiler.structures.pseudo.expressions import GlobalVariable, Variable, VariableProvenance
+from decompiler.structures.pseudo.expressions import GlobalVariable, SourceVariable, Variable, VariableProvenance
 from decompiler.structures.pseudo.instructions import Assignment, Instruction, Phi, Relation
 from decompiler.structures.pseudo.operations import Call, ListOperation, OperationType, UnaryOperation
 from decompiler.task import DecompilerTask
@@ -124,7 +124,7 @@ class InsertMissingDefinitions(PipelineStage):
         self._pointers_info: Optional[Pointers] = Pointers().from_cfg(self.cfg)
         # provenance bookkeeping (evaluation-only, never read by the algorithm), filled in _get_undefined_variables
         self._version_origins: Dict[Tuple[str, Optional[int]], VariableProvenance] = {}
-        self._source_names: Dict[str, Set[str]] = {}
+        self._source_names: Dict[str, Set[SourceVariable]] = {}
         self._lifted_origins: Dict[Tuple[str, int], VariableProvenance] = {}
 
     def _check_entry_value_of_function_parameters(self, function_parameters: List[Variable]):
@@ -174,10 +174,10 @@ class InsertMissingDefinitions(PipelineStage):
         all_variables = self._use_map.used_variables | self._def_map.defined_variables
         aliased_variables = {variable for variable in all_variables if variable.is_aliased}
 
-        source_names: DefaultDict[str, Set[str]] = defaultdict(set)
+        source_names: DefaultDict[str, Set[SourceVariable]] = defaultdict(set)
         for variable in aliased_variables:
-            if variable.provenance is not None and variable.provenance.source_name is not None:
-                source_names[variable.name].add(variable.provenance.source_name)
+            if variable.provenance is not None and variable.provenance.source is not None:
+                source_names[variable.name].add(variable.provenance.source)
                 self._version_origins.setdefault((variable.name, variable.ssa_label), variable.provenance)
         self._source_names = source_names
 
@@ -193,7 +193,9 @@ class InsertMissingDefinitions(PipelineStage):
     def _origin_of_version(self, variable: Variable, fallback: Optional[VariableProvenance]) -> Optional[VariableProvenance]:
         """Provenance (evaluation-only metadata) for a synthesized occurrence of an aliased SSA version."""
         key = (variable.name, variable.ssa_label)
-        return synthesized_version_origin(key, self._version_origins, self._lifted_origins, self._source_names.get(variable.name, set()), fallback)
+        return synthesized_version_origin(
+            key, self._version_origins, self._lifted_origins, self._source_names.get(variable.name, set()), fallback
+        )
 
     def _insert_definition_if_undefined(
         self, variable: Variable, previous_ssa_labels: Set[int], undefined_variables: InsertionOrderedSet[Variable]

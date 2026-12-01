@@ -14,6 +14,7 @@ from typing import Dict, Optional
 import pytest
 
 from decompiler.frontend.binaryninja.dwarf import _die_name
+from decompiler.structures.pseudo import SourceVariable
 
 
 @dataclass
@@ -306,8 +307,8 @@ def test_decode_computed_value_is_unmatched():
 
 # --------------------------------------------------------------------------------------------- #
 # Ordinal parameter fallback (Solution 3): a register parameter has no DWARF location of its own,
-# so it is named by its position among the function's parameters. Exercises _parameter_names and
-# the guarded DwarfVariableResolver.parameter_name_by_index directly (no binary).
+# so it is named by its position among the function's parameters. Exercises _parameters and
+# the guarded DwarfVariableResolver.parameter_by_index directly (no binary).
 # --------------------------------------------------------------------------------------------- #
 
 
@@ -332,24 +333,24 @@ def _subprogram(*children: _ParamDie) -> _ParamDie:
     return _ParamDie("DW_TAG_subprogram", children=children)
 
 
-def test_parameter_names_in_declaration_order():
-    """Only direct formal-parameter children are collected, in order; locals are ignored."""
-    from decompiler.frontend.binaryninja.dwarf import _parameter_names
+def test_parameters_in_declaration_order():
+    """Only direct formal-parameter children are collected, in order, with their DIE offset; locals are ignored."""
+    from decompiler.frontend.binaryninja.dwarf import _parameters
 
     die = _subprogram(
-        _ParamDie("DW_TAG_formal_parameter", "v1"),
-        _ParamDie("DW_TAG_formal_parameter", "v2"),
-        _ParamDie("DW_TAG_variable", "local"),
+        _ParamDie("DW_TAG_formal_parameter", "v1", offset=0x10),
+        _ParamDie("DW_TAG_formal_parameter", "v2", offset=0x20),
+        _ParamDie("DW_TAG_variable", "local", offset=0x30),
     )
-    assert _parameter_names(die) == ("v1", "v2")
+    assert _parameters(die) == (SourceVariable("v1", 0x10), SourceVariable("v2", 0x20))
 
 
-def test_parameter_names_keeps_unnamed_position_as_none():
+def test_parameters_keep_unnamed_position_as_none():
     """An unnamed parameter stays as None so positions remain aligned with the disassembler's list."""
-    from decompiler.frontend.binaryninja.dwarf import _parameter_names
+    from decompiler.frontend.binaryninja.dwarf import _parameters
 
-    die = _subprogram(_ParamDie("DW_TAG_formal_parameter", "v1"), _ParamDie("DW_TAG_formal_parameter"))
-    assert _parameter_names(die) == ("v1", None)
+    die = _subprogram(_ParamDie("DW_TAG_formal_parameter", "v1", offset=0x10), _ParamDie("DW_TAG_formal_parameter"))
+    assert _parameters(die) == (SourceVariable("v1", 0x10), None)
 
 
 def _resolver_with(function_name: str, parameters: tuple):
@@ -360,21 +361,24 @@ def _resolver_with(function_name: str, parameters: tuple):
     return resolver
 
 
-def test_parameter_name_by_index_returns_positional_name():
-    resolver = _resolver_with("f", ("v1", "v2"))
-    assert resolver.parameter_name_by_index("f", 0, 2) == "v1"
-    assert resolver.parameter_name_by_index("f", 1, 2) == "v2"
+_V1, _V2 = SourceVariable("v1", 0x10), SourceVariable("v2", 0x20)
 
 
-def test_parameter_name_by_index_guarded_on_count_mismatch():
+def test_parameter_by_index_returns_positional_parameter():
+    resolver = _resolver_with("f", (_V1, _V2))
+    assert resolver.parameter_by_index("f", 0, 2) == _V1
+    assert resolver.parameter_by_index("f", 1, 2) == _V2
+
+
+def test_parameter_by_index_guarded_on_count_mismatch():
     """Differing DWARF/disassembler parameter counts mean the lists may not align, so it never guesses."""
-    resolver = _resolver_with("f", ("v1", "v2"))
-    assert resolver.parameter_name_by_index("f", 0, 3) is None
+    resolver = _resolver_with("f", (_V1, _V2))
+    assert resolver.parameter_by_index("f", 0, 3) is None
 
 
-def test_parameter_name_by_index_unknown_function_or_out_of_range():
-    resolver = _resolver_with("f", ("v1", "v2"))
-    assert resolver.parameter_name_by_index("missing", 0, 2) is None
+def test_parameter_by_index_unknown_function_or_out_of_range():
+    resolver = _resolver_with("f", (_V1, _V2))
+    assert resolver.parameter_by_index("missing", 0, 2) is None
 
 
 # --------------------------------------------------------------------------------------------- #
@@ -392,24 +396,27 @@ def _resolver_with_globals(globals_by_address: dict, image_base: int):
     return resolver
 
 
-def test_global_source_name_without_load_base_looks_up_as_is():
-    resolver = _resolver_with_globals({0x50BE: "nl"}, image_base=0)
-    assert resolver.global_source_name(0x50BE) == "nl"
-    assert resolver.global_source_name(0x9999) is None
-    assert resolver.global_source_name(None) is None
+_NL = SourceVariable("nl", 0x40)
 
 
-def test_global_source_name_subtracts_pie_load_bias():
+def test_global_source_without_load_base_looks_up_as_is():
+    resolver = _resolver_with_globals({0x50BE: _NL}, image_base=0)
+    assert resolver.global_source(0x50BE) == _NL
+    assert resolver.global_source(0x9999) is None
+    assert resolver.global_source(None) is None
+
+
+def test_global_source_subtracts_pie_load_bias():
     """A PIE (DWARF image base 0) mapped at 0x400000: the disassembler address is dwarf_addr + bias."""
-    resolver = _resolver_with_globals({0x50BE: "nl"}, image_base=0)
-    assert resolver.global_source_name(0x4050BE, load_base=0x400000) == "nl"  # 0x4050be - (0x400000 - 0) == 0x50be
+    resolver = _resolver_with_globals({0x50BE: _NL}, image_base=0)
+    assert resolver.global_source(0x4050BE, load_base=0x400000) == _NL  # 0x4050be - (0x400000 - 0) == 0x50be
 
 
-def test_global_source_name_zero_bias_when_load_base_matches_image_base():
+def test_global_source_zero_bias_when_load_base_matches_image_base():
     """A non-PIE (load address == DWARF image base) has zero bias, so the address is unchanged."""
-    resolver = _resolver_with_globals({0x400500: "g"}, image_base=0x400000)
-    assert resolver.global_source_name(0x400500, load_base=0x400000) == "g"
-    assert resolver.parameter_name_by_index("f", 5, 2) is None
+    resolver = _resolver_with_globals({0x400500: SourceVariable("g", 0x50)}, image_base=0x400000)
+    assert resolver.global_source(0x400500, load_base=0x400000) == SourceVariable("g", 0x50)
+    assert resolver.parameter_by_index("f", 5, 2) is None
 
 
 # --------------------------------------------------------------------------------------------- #
@@ -417,13 +424,23 @@ def test_global_source_name_zero_bias_when_load_base_matches_image_base():
 # --------------------------------------------------------------------------------------------- #
 
 
+_A, _B = SourceVariable("a", 0xA0), SourceVariable("b", 0xB0)
+
+
 def _shared_slot_resolver(scope_a, scope_b):
-    from decompiler.frontend.binaryninja.dwarf import DwarfFunction, DwarfVariable, DwarfVariableResolver, FixedLocation, AddressRange, StackSlot
+    from decompiler.frontend.binaryninja.dwarf import (
+        DwarfFunction,
+        DwarfVariable,
+        DwarfVariableResolver,
+        FixedLocation,
+        AddressRange,
+        StackSlot,
+    )
 
     resolver = DwarfVariableResolver(None)  # inert: no binary is opened
     slot = FixedLocation(StackSlot(-0x24))
-    a = DwarfVariable("a", slot, tuple(AddressRange(low, high, None) for low, high in scope_a) if scope_a else None)
-    b = DwarfVariable("b", slot, tuple(AddressRange(low, high, None) for low, high in scope_b) if scope_b else None)
+    a = DwarfVariable("a", slot, tuple(AddressRange(low, high, None) for low, high in scope_a) if scope_a else None, _A.die_offset)
+    b = DwarfVariable("b", slot, tuple(AddressRange(low, high, None) for low, high in scope_b) if scope_b else None, _B.die_offset)
     resolver._functions = {"f": DwarfFunction(0x1000, (a, b))}
     return resolver
 
@@ -436,27 +453,27 @@ def _stack_origin(value_address):
 
 def test_shared_slot_is_resolved_by_lexical_scope():
     resolver = _shared_slot_resolver([(0x1010, 0x1020)], [(0x1020, 0x1030)])
-    assert resolver.source_name(_stack_origin(0x1018), "f") == "a"
-    assert resolver.source_name(_stack_origin(0x1028), "f") == "b"
+    assert resolver.source(_stack_origin(0x1018), "f") == _A
+    assert resolver.source(_stack_origin(0x1028), "f") == _B
 
 
 def test_shared_slot_outside_both_scopes_is_unnamed():
     resolver = _shared_slot_resolver([(0x1010, 0x1020)], [(0x1020, 0x1030)])
-    assert resolver.source_name(_stack_origin(0x1040), "f") is None
-    assert resolver.source_names(_stack_origin(0x1040), "f") == set()
+    assert resolver.source(_stack_origin(0x1040), "f") is None
+    assert resolver.sources(_stack_origin(0x1040), "f") == set()
 
 
 def test_shared_slot_without_scopes_is_ambiguous():
     """Both variables match: never pick the first one, give no name."""
     resolver = _shared_slot_resolver(None, None)
-    assert resolver.source_name(_stack_origin(0x1018), "f") is None
-    assert resolver.source_names(_stack_origin(0x1018), "f") == {"a", "b"}
+    assert resolver.source(_stack_origin(0x1018), "f") is None
+    assert resolver.sources(_stack_origin(0x1018), "f") == {_A, _B}
 
 
 def test_shared_slot_without_address_is_ambiguous():
     """Without a value_address the scopes cannot rule a variable out."""
     resolver = _shared_slot_resolver([(0x1010, 0x1020)], [(0x1020, 0x1030)])
-    assert resolver.source_name(_stack_origin(None), "f") is None
+    assert resolver.source(_stack_origin(None), "f") is None
 
 
 _SHARED_SLOT_SOURCE = """
@@ -495,12 +512,12 @@ def test_lexical_block_scopes_are_parsed(tmp_path):
 
 
 class _AddressResolver:
-    """Fake DWARF resolver: the names matching at each address."""
+    """Fake DWARF resolver: the source variables matching at each address."""
 
     def __init__(self, names_at):
         self._names_at = names_at
 
-    def source_names(self, origin, function_name, register_name=None):
+    def sources(self, origin, function_name, register_name=None):
         return set(self._names_at.get(origin.value_address, ()))
 
 
@@ -511,7 +528,7 @@ def _dwarf_names(names_at, value_address, uses):
     from decompiler.structures.pseudo import VariableProvenance
 
     lifter = SimpleNamespace(dwarf=_AddressResolver(names_at), bv=SimpleNamespace(arch=SimpleNamespace(get_reg_name=str)))
-    return VariableHandler(lifter)._dwarf_names(VariableProvenance(storage=1, value_address=value_address), "f", uses)
+    return VariableHandler(lifter)._dwarf_sources(VariableProvenance(storage=1, value_address=value_address), "f", uses)
 
 
 def test_use_addresses_resolve_ambiguity():
@@ -528,25 +545,33 @@ def test_disagreeing_addresses_are_ambiguous():
     assert _dwarf_names({0x10: {"a"}, 0x20: {"b"}}, 0x10, [0x20]) == {"a", "b"}
 
 
-def test_storage_names_collects_every_variable_in_the_storage_ignoring_address_and_scope():
-    from decompiler.frontend.binaryninja.dwarf import DwarfFunction, DwarfVariable, FixedLocation, AddressRange, RangedLocation, RegisterSlot, StackSlot
+def test_storage_sources_collects_every_variable_in_the_storage_ignoring_address_and_scope():
+    from decompiler.frontend.binaryninja.dwarf import (
+        DwarfFunction,
+        DwarfVariable,
+        FixedLocation,
+        AddressRange,
+        RangedLocation,
+        RegisterSlot,
+        StackSlot,
+    )
     from decompiler.structures.pseudo.expressions import VariableProvenance
 
     moving = RangedLocation((AddressRange(0, 4, RegisterSlot("rdi")), AddressRange(4, 8, StackSlot(-8)), AddressRange(8, 9, None)))
     variables = (
-        DwarfVariable("i", FixedLocation(RegisterSlot("rdi")), scope=(AddressRange(100, 200, None),)),
-        DwarfVariable("max", moving),
-        DwarfVariable("local", FixedLocation(StackSlot(-16))),
+        DwarfVariable("i", FixedLocation(RegisterSlot("rdi")), scope=(AddressRange(100, 200, None),), die_offset=1),
+        DwarfVariable("max", moving, die_offset=2),
+        DwarfVariable("local", FixedLocation(StackSlot(-16)), die_offset=3),
     )
     resolver = _resolver_with("f", ())
     resolver._functions = {"f": DwarfFunction(0, variables)}
     reg = lambda index: "rdi"
     register = VariableProvenance(source_type="RegisterVariableSourceType", storage=1, value_address=0x1000, function=0)
     stack = VariableProvenance(source_type="StackVariableSourceType", storage=-8, function=0)
-    assert resolver.storage_names(register, "f", reg) == {"i", "max"}
-    assert resolver.storage_names(stack, "f", reg) == {"max"}
-    assert resolver.storage_names(replace_storage(stack, -99), "f", reg) == frozenset()
-    assert resolver.storage_names(stack, "unknown", reg) == frozenset()
+    assert resolver.storage_sources(register, "f", reg) == {SourceVariable("i", 1), SourceVariable("max", 2)}
+    assert resolver.storage_sources(stack, "f", reg) == {SourceVariable("max", 2)}
+    assert resolver.storage_sources(replace_storage(stack, -99), "f", reg) == frozenset()
+    assert resolver.storage_sources(stack, "unknown", reg) == frozenset()
 
 
 def replace_storage(origin, storage):
