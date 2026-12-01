@@ -8,7 +8,7 @@ from decompiler.structures.pseudo import Integer, VariableProvenance
 
 
 def _binja_variable(name="var_8", source_type="StackVariableSourceType", storage=-8):
-    return SimpleNamespace(name=name, type=None, source_type=SimpleNamespace(name=source_type), storage=storage)
+    return SimpleNamespace(name=name, type=None, source_type=SimpleNamespace(name=source_type), storage=storage, function=None)
 
 
 def _handler():

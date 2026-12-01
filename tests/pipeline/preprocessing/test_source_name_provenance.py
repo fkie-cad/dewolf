@@ -18,7 +18,7 @@ def dwarf(name: str, **kwargs) -> VariableProvenance:
 
 
 def var(name: str, label: int, provenance=None, **kwargs) -> Variable:
-    return Variable(name, i32, ssa_label=label, provenance=origin, **kwargs)
+    return Variable(name, i32, ssa_label=label, provenance=provenance, **kwargs)
 
 
 def run_coherence(*instructions):

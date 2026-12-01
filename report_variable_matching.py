@@ -581,7 +581,7 @@ def interference_pairs(graph: ControlFlowGraph) -> Set[FrozenSet[str]]:
 def classify_source(variable: Variable) -> Tuple[str | None, MatchKind]:
     """Return the (source, kind) this out-of-SSA variable was matched to. Pure, no IO."""
     # After out-of-SSA the renamed variable carries its lifted provenance directly
-    # (variable_renaming copies origin onto the replacement), so the C source name is
+    # (each renamed variable keeps the provenance of the SSA variable it replaces), so the C source name is
     # readable straight off the renamed variable.
     if variable.provenance is not None and variable.provenance.source_name is not None:
         # A global's DWARF name is matched by address; keep it a distinct kind so it does not enter

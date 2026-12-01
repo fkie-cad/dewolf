@@ -110,13 +110,18 @@ class VariableHandler(Handler):
             value_address=self._value_address(def_address, definition if has_real_def else None),
         )
         uses = self._use_addresses(bnv, ssa_variable, def_address, origin.value_address)
-        origin.source_name = self._resolve_source_name(origin, bnv, uses)
-        origin.name_via = ("dwarf",) if origin.source_name is not None else ()
+        source_name, dwarf_ambiguous = self._resolve_source_name(origin, bnv, uses)
         try:
-            origin.dwarf_storage_names = self._lifter.dwarf.storage_names(origin, bnv.function.name, self._lifter.bv.arch.get_reg_name)
+            dwarf_storage_names = self._lifter.dwarf.storage_names(origin, bnv.function.name, self._lifter.bv.arch.get_reg_name)
         except Exception:
-            origin.dwarf_storage_names = frozenset()
-        return origin
+            dwarf_storage_names = frozenset()
+        return replace(
+            origin,
+            source_name=source_name,
+            name_via=("dwarf",) if source_name is not None else (),
+            dwarf_ambiguous=dwarf_ambiguous,
+            dwarf_storage_names=dwarf_storage_names,
+        )
 
     def _value_address(self, def_address: Optional[int], definition) -> Optional[int]:
         """Return the first address at which the value defined at def_address is live.
@@ -190,20 +195,19 @@ class VariableHandler(Handler):
         except Exception:
             return None
 
-    def _resolve_source_name(self, origin: VariableProvenance, bnv: bVariable, uses: List[int] = ()) -> Optional[str]:
-        """Look up the matching C source-variable name for this variable via DWARF."""
+    def _resolve_source_name(self, origin: VariableProvenance, bnv: bVariable, uses: List[int] = ()) -> Tuple[Optional[str], bool]:
+        """Look up the matching C source-variable name for this variable via DWARF, and whether several DWARF variables matched."""
         try:
             function = bnv.function
             if function is None:
-                return None
+                return None, False
             names = self._dwarf_names(origin, function.name, uses)
             if len(names) == 1:
-                return next(iter(names))
+                return next(iter(names)), False
             name = self._parameter_source_name_by_index(origin, bnv, function)
-            origin.dwarf_ambiguous = name is None and len(names) > 1
-            return name
+            return name, name is None and len(names) > 1
         except Exception:
-            return None
+            return None, False
 
     def _dwarf_names(self, origin: VariableProvenance, function_name: str, uses: List[int]) -> Set[str]:
         """Source variables DWARF places in the storage at value_address and at every use address.
