@@ -39,16 +39,8 @@ def name_chain_of(variable: Variable) -> Optional[NameChain]:
 
 def is_name_target(expression: DataflowObject) -> bool:
     """A variable that may inherit a name: a plain, non-aliased local Variable (no GlobalVariable / RegisterPair)."""
+    # type() instead of isinstance: globals are named from DWARF by address in the lifter, register pairs by their halves
     return type(expression) is Variable and not expression.is_aliased
-
-
-def iter_subexpressions(obj: DataflowObject) -> Iterator[DataflowObject]:
-    """All nested DataflowObjects of obj (obj included). Unlike DataflowObject.subexpressions, does not stop at falsy objects."""
-    pending: List[DataflowObject] = [obj]
-    while pending:
-        expression = pending.pop()
-        yield expression
-        pending.extend(expression)
 
 
 def iter_variable_occurrences(instructions: Iterable) -> Iterator[Variable]:
@@ -59,7 +51,7 @@ def iter_variable_occurrences(instructions: Iterable) -> Iterator[Variable]:
         if isinstance(instruction, Phi):
             roots.extend(value for value in instruction.origin_block.values() if value is not None)
         for root in roots:
-            for expression in iter_subexpressions(root):
+            for expression in root.subexpressions():
                 if isinstance(expression, Variable) and id(expression) not in seen:
                     seen.add(id(expression))
                     yield expression
@@ -171,7 +163,8 @@ def is_registrable_value(expression: Expression) -> bool:
     A propagated compound value is value-equal wherever it appears (in SSA) only if it does not depend on memory or
     side effects: no aliased / global variables, no dereference, no address-of, no call.
     """
-    for sub in iter_subexpressions(expression):
+    for sub in expression.subexpressions():
+        # type(): a GlobalVariable lives in memory (may change between uses); RegisterPairs are left out like in is_name_target
         if isinstance(sub, Variable) and (sub.is_aliased or type(sub) is not Variable):
             return False
         if isinstance(sub, Call):
@@ -219,7 +212,7 @@ class PropagatedValueRegistry:
         """Register every subexpression of copy whose structural counterpart in original is registered."""
         if not self._entries:
             return
-        for orig_sub, copy_sub in zip(iter_subexpressions(original), iter_subexpressions(copy)):
+        for orig_sub, copy_sub in zip(original.subexpressions(), copy.subexpressions()):
             if replaced := self.replaced_variables_of(orig_sub):
                 self.register(copy_sub, replaced)
 

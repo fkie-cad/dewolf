@@ -24,7 +24,6 @@ from decompiler.util.name_inheritance import (
     apply_names,
     collect_occurrences,
     is_name_target,
-    iter_subexpressions,
     name_chain_of,
     resolve_candidates,
     ssa_key,
@@ -152,7 +151,7 @@ class _CseSourceNames:
         occurrences = [
             sub
             for instruction in instructions
-            for sub in iter_subexpressions(instruction)
+            for sub in instruction.subexpressions()
             if self._registry.replaced_variables_of(sub) and sub == expression
         ]
         return self._registry.name_candidates_of(occurrences, self._vanished)
