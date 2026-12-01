@@ -1,13 +1,6 @@
-"""Evaluation-only helpers for source-name inheritance (Variable.provenance.source_name / name_via).
+"""Source-name inheritance: when a stage replaces a named variable, the replacement may take over its name.
 
-When a pipeline stage *replaces* a variable that carries a DWARF source name by another variable (or by a
-temporary holding the same value), the replacement may take over that name. These helpers implement the
-shared mechanics: conflict-aware candidate collection, never-overwrite application to every occurrence of
-an SSA variable, and the per-task registry of propagated values that lets CSE recover the name of an
-eliminated variable whose value it re-materializes.
-
-Nothing here may influence any decompiler decision: the helpers only read the IR and (re)bind
-`Variable.provenance`, which is not part of Variable identity (__eq__/__hash__) and is never rendered.
+Only Variable.provenance is set (not part of the identity, not printed), so no decompiler decision changes.
 """
 
 from __future__ import annotations
@@ -25,12 +18,12 @@ NameChain = Tuple[SourceVariable, Tuple[str, ...]]  # (source variable, name_via
 
 
 def ssa_key(variable: Variable) -> SsaKey:
-    """The SSA identity used for naming: name + ssa_label (type is irrelevant for the source name)."""
+    """The SSA identity used for naming: name and ssa_label."""
     return variable.name, variable.ssa_label
 
 
 def name_chain_of(variable: Variable) -> Optional[NameChain]:
-    """(source variable, name_via) of the variable, or None if it carries no source name."""
+    """(source variable, name_via) of the variable, or None if unnamed."""
     origin = variable.provenance
     if origin is None or origin.source is None:
         return None
@@ -38,13 +31,17 @@ def name_chain_of(variable: Variable) -> Optional[NameChain]:
 
 
 def is_name_target(expression: DataflowObject) -> bool:
-    """A variable that may inherit a name: a plain, non-aliased local Variable (no GlobalVariable / RegisterPair)."""
+    """A variable that may inherit a name: a plain, non-aliased local Variable."""
     # type() instead of isinstance: globals are named from DWARF by address in the lifter, register pairs by their halves
     return type(expression) is Variable and not expression.is_aliased
 
 
 def iter_variable_occurrences(instructions: Iterable) -> Iterator[Variable]:
-    """Every Variable object in the given instructions (deduplicated by identity), including Phi.origin_block values."""
+    """Every Variable object in the instructions, each object once.
+
+    Phi.origin_block values are added: they may be other objects than the operands (e.g. after Phi.copy).
+    Deduplicated by id, not ==: equal objects are separate occurrences that each need the provenance.
+    """
     seen: Set[int] = set()
     for instruction in instructions:
         roots: List[DataflowObject] = [instruction]
@@ -71,13 +68,13 @@ def synthesized_version_origin(
     names: Set[SourceVariable],
     fallback: Optional[VariableProvenance],
 ) -> Optional[VariableProvenance]:
-    """Provenance for an aliased SSA version created in preprocessing (mem-phi conversion, missing definitions).
+    """Provenance of an aliased SSA version created by mem-phi conversion or missing definitions, in this order:
 
-    - the version occurs named in the cfg: it is that SSA variable, so its origin;
-    - the lifter's DWARF lookup at this memory version found a name: that origin;
-    - all named versions of the variable agree on one name: the Coherence rule, tagged ("coherence",),
-      unless DWARF was ambiguous at this version or places several source variables in its storage;
-    - otherwise (none named, or they disagree): unnamed.
+    - the version already occurs in the cfg: its provenance;
+    - the lifter's DWARF lookup at this memory version found a name: that provenance;
+    - all named versions agree on one name: that name via ("coherence",), unless DWARF is ambiguous here
+      or places several source variables in the storage;
+    - otherwise unnamed.
     """
     if (origin := existing.get(key)) is not None:
         return origin
@@ -92,12 +89,12 @@ def synthesized_version_origin(
 
 
 def pick_chain(chains: Iterable[Tuple[str, ...]]) -> Tuple[str, ...]:
-    """Deterministic choice among chains for one agreed name: prefer an observed ('dwarf') root, then the shortest chain."""
+    """Prefer a chain with a 'dwarf' root, then the shortest one (deterministic)."""
     return min(chains, key=lambda chain: (chain[:1] != ("dwarf",), len(chain), chain))
 
 
 class NameCandidates:
-    """Collects name candidates per SSA variable; a variable is named only if all its candidates agree on one name."""
+    """Name candidates per SSA variable; named only if all candidates agree."""
 
     def __init__(self):
         self._candidates: DefaultDict[SsaKey, Set[NameChain]] = defaultdict(set)
@@ -112,12 +109,12 @@ class NameCandidates:
         return {target: name_chain for target, candidates in self._candidates.items() if (name_chain := resolve_candidates(candidates))}
 
     def conflicts(self) -> Set[SsaKey]:
-        """Targets with candidates that disagree on the source variable."""
+        """Targets whose candidates disagree."""
         return {target for target, candidates in self._candidates.items() if len({name for name, _ in candidates}) > 1}
 
 
 def resolve_candidates(candidates: Iterable[NameChain]) -> Optional[NameChain]:
-    """The unique source variable among the candidates (with a deterministically chosen chain), or None on conflict / no candidate."""
+    """The one source variable of the candidates with its chain, or None if there is none or several."""
     candidates = list(candidates)
     names = {name for name, _ in candidates}
     if len(names) != 1:
@@ -127,13 +124,9 @@ def resolve_candidates(candidates: Iterable[NameChain]) -> Optional[NameChain]:
 
 
 def apply_names(instructions: Iterable, names: Dict[SsaKey, NameChain], blocked: Iterable[SsaKey] = ()) -> List[SsaKey]:
-    """
-    Bind each given name to all occurrences of the SSA variable. Never overwrites: an SSA variable of which any
-    occurrence already carries a source name is skipped, as are aliased / global variables, blocked keys (known conflicts)
-    and versions where the DWARF lookup was ambiguous.
-    The origin object may be shared (Variable.copy() shares it by reference), so it is never mutated: one fresh
-    record per SSA variable (a dataclasses.replace of an existing origin, keeping its location fields, or a
-    minimal VariableProvenance) is bound to all its occurrences. Returns the keys actually named.
+    """Set each name on all occurrences of the SSA variable and return the keys named.
+
+    Skipped: variables already named, no name targets, blocked (known conflicts) or DWARF-ambiguous.
     """
     if not names:
         return []
@@ -159,10 +152,7 @@ def apply_names(instructions: Iterable, names: Dict[SsaKey, NameChain], blocked:
 
 
 def is_registrable_value(expression: Expression) -> bool:
-    """
-    A propagated compound value is value-equal wherever it appears (in SSA) only if it does not depend on memory or
-    side effects: no aliased / global variables, no dereference, no address-of, no call.
-    """
+    """Whether the value is the same wherever it appears: no aliased / global variable, dereference, address-of or call."""
     for sub in expression.subexpressions():
         # type(): a GlobalVariable lives in memory (may change between uses); RegisterPairs are left out like in is_name_target
         if isinstance(sub, Variable) and (sub.is_aliased or type(sub) is not Variable):
@@ -175,20 +165,13 @@ def is_registrable_value(expression: Expression) -> bool:
 
 
 class PropagatedValueRegistry:
-    """
-    Per-task, evaluation-only record of compound values that expression propagation substituted for a variable
-    (`x = E`, every use of x replaced by a copy of E): each such copy is registered as "the value of x".
+    """Per task: the copies of E that expression propagation inserted for `x = E`, each registered as "the value of x".
 
-    Entries are keyed by object identity of the inserted copies, so in-place updates of those copies by later stages
-    (propagation into E, identity elimination, ...) keep the association, and value-equal expressions that never stood
-    for a variable are not confused with ones that did. An object may stand for several variables (copy chains
-    `x = E; y = x` make the propagated copy the value of both). Registrations are carried over to copies made by
-    propagation (transfer()) and to value-preserving rewrites of a registered expression (same_value(), used by
-    expression simplification). Strong references are held so ids are never reused.
+    Keyed by object id, so later in-place changes keep the entry and equal expressions that never stood for x
+    do not match; the objects are kept alive so ids are not reused. One object may stand for several variables.
 
-    `names` holds the (source variable, name_via) of a replaced variable as known to propagation (its own name, or a name it
-    inherited at the end of a propagation stage). `conflicts` holds variables for which a stage found conflicting name
-    candidates; later stages must not name them (a known conflict is not resolved by a later, partial view).
+    `names`: the (source variable, name_via) of each replaced variable, for CSE.
+    `conflicts`: variables with conflicting candidates in some stage; no later stage names them.
     """
 
     def __init__(self):
@@ -222,7 +205,7 @@ class PropagatedValueRegistry:
             self.register(replacement, replaced)
 
     def name_candidates_of(self, occurrences: Iterable[DataflowObject], vanished: Callable[[SsaKey], bool]) -> List[NameChain]:
-        """Names of the eliminated variables (vanished(key) is True) whose registered values are among the occurrences."""
+        """Names of the eliminated variables whose registered values are among the occurrences."""
         result = []
         for occurrence in occurrences:
             for replaced in self.replaced_variables_of(occurrence):
