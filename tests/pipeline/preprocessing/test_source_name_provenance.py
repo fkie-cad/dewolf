@@ -58,7 +58,7 @@ def test_coherence_conflict_gives_no_name():
         Return([x3 := var("x", 3)]),
     )
     assert naming(x3) == (None, ())
-    assert task.propagated_source_values.conflicts == {("x", 3)}  # later stages must not name it either
+    assert task.source_names.conflicts == {("x", 3)}  # later stages must not name it either
 
 
 def test_coherence_same_name_of_different_source_variables_is_a_conflict():
@@ -108,7 +108,7 @@ def test_copy_rule_conflict_gives_no_name():
         Return([t0u := var("t", 0)]),
     )
     assert naming(t0) == naming(t0u) == (None, ())
-    assert task.propagated_source_values.conflicts == {("t", 0)}
+    assert task.source_names.conflicts == {("t", 0)}
 
 
 def test_copy_rule_never_overwrites_and_ignores_both_named():

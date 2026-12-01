@@ -14,7 +14,7 @@ from decompiler.structures.pseudo.instructions import Assignment, BaseAssignment
 from decompiler.task import DecompilerTask
 from decompiler.util.name_inheritance import (
     NameCandidates,
-    PropagatedValueRegistry,
+    source_name_state,
     apply_names,
     collect_occurrences,
     is_name_target,
@@ -327,8 +327,7 @@ class _IdentitySourceNames:
 
     def __init__(self, task: DecompilerTask):
         self._task = task
-        registry = getattr(task, "propagated_source_values", None)
-        self._registry = registry if isinstance(registry, PropagatedValueRegistry) else None
+        self._state = source_name_state(task)
         # names before any merge (the replaced variables vanish during the stage)
         self._names = {
             key: {nc for v in occurrences if (nc := name_chain_of(v)) is not None}
@@ -348,9 +347,9 @@ class _IdentitySourceNames:
 
     def apply(self) -> None:
         blocked = set()
-        if self._registry is not None:
-            self._registry.conflicts |= self._candidates.conflicts()
-            blocked = self._registry.conflicts
+        if self._state is not None:
+            self._state.conflicts |= self._candidates.conflicts()
+            blocked = self._state.conflicts
         for key in apply_names(self._task.graph.instructions, names := self._candidates.resolve(), blocked):
             info(f"[identity-elimination] {key[0]}#{key[1]} inherits source name '{names[key][0].name}' via identity")
 

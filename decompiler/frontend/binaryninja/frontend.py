@@ -84,7 +84,7 @@ class BinaryninjaFrontend(Frontend):
             task.cfg = parser.parse(function)
             task.function_parameter_locations = self._parameter_locations(function)
             task.complex_types = parser.complex_types
-            task.aliased_version_origins = lifter.aliased_version_origins(function)
+            task.source_names.aliased_versions = lifter.aliased_version_origins(function)
         except Exception as e:
             task.fail("Function lifting", e)
 

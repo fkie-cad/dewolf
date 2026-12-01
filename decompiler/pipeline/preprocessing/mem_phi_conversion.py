@@ -31,7 +31,7 @@ class MemPhiConverter(PipelineStage):
          we simply remove all the occurrences of memory φ-functions
         """
         self._cfg = task.graph
-        self._lifted_origins = task.aliased_version_origins
+        self._lifted_origins = task.source_names.aliased_versions
         self._collect_aliased_variables()
         if self._aliased_variables:
             self._replace_mem_phis_with_phis()

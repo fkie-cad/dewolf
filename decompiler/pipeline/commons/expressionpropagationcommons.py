@@ -28,13 +28,14 @@ from decompiler.task import DecompilerTask
 from decompiler.util.name_inheritance import (
     NameCandidates,
     NameChain,
-    PropagatedValueRegistry,
+    SourceNameState,
     SsaKey,
     apply_names,
     is_name_target,
     is_registrable_value,
     name_chain_of,
     resolve_candidates,
+    source_name_state,
     ssa_key,
 )
 
@@ -52,13 +53,12 @@ class ExpressionPropagationBase(PipelineStage, ABC):
         # is propagated. For more details, see _is_aliased_postponed_for_propagation method.
         self._postponed_aliased: Set[Variable] = set()
         # Evaluation-only source-name bookkeeping (see _record_propagation); never influences propagation.
-        self._name_registry: Optional[PropagatedValueRegistry] = None
+        self._source_names: Optional[SourceNameState] = None
         self._propagated_copies: List[Tuple[SsaKey, Optional[NameChain], SsaKey]] = []
 
     def run(self, task: DecompilerTask):
         """Execute the expression propagation on the current ControlFlowGraph."""
-        registry = getattr(task, "propagated_source_values", None)
-        self._name_registry = registry if isinstance(registry, PropagatedValueRegistry) else None
+        self._source_names = source_name_state(task)
         self._propagated_copies = []
         iteration = 0
         # execute until there are no more changes
@@ -160,8 +160,8 @@ class ExpressionPropagationBase(PipelineStage, ABC):
                     if subexpr == defined_contraction:
                         value_copy = value.copy()
                         instruction.substitute(subexpr, value_copy)
-                        if self._name_registry is not None:
-                            self._name_registry.transfer(value, value_copy)
+                        if self._source_names is not None:
+                            self._source_names.propagated.transfer(value, value_copy)
 
     def _substitute_by_definition_value(self, instruction: Instruction, var: Variable, definition: Assignment) -> None:
         """Substitute var in instruction by a copy of its definition's value (and record it for source-name inheritance)."""
@@ -180,8 +180,8 @@ class ExpressionPropagationBase(PipelineStage, ABC):
           "the value of x", so that CSE can recover x's name when it re-materializes that value in a temporary.
         Registrations of nested subexpressions are carried over to the copy. Only plain local x are considered.
         """
-        if self._name_registry is not None:
-            self._name_registry.transfer(definition.value, value_copy)
+        if self._source_names is not None:
+            self._source_names.propagated.transfer(definition.value, value_copy)
         destination = definition.destination
         if not is_name_target(destination):
             return
@@ -190,10 +190,10 @@ class ExpressionPropagationBase(PipelineStage, ABC):
         if isinstance(value_copy, Variable):
             if is_name_target(value_copy) and ssa_key(value_copy) != replaced:
                 self._propagated_copies.append((replaced, name_chain, ssa_key(value_copy)))
-        elif self._name_registry is not None and value_copy.complexity > 1 and is_registrable_value(value_copy):
-            self._name_registry.register(value_copy, [replaced])
+        elif self._source_names is not None and value_copy.complexity > 1 and is_registrable_value(value_copy):
+            self._source_names.propagated.register(value_copy, [replaced])
             if name_chain is not None:
-                self._name_registry.names.setdefault(replaced, name_chain)
+                self._source_names.propagated.names.setdefault(replaced, name_chain)
 
     def _inherit_propagated_names(self, cfg: ControlFlowGraph) -> None:
         """
@@ -219,13 +219,13 @@ class ExpressionPropagationBase(PipelineStage, ABC):
                 break
             inherited = resolved
         blocked = set()
-        if self._name_registry is not None:
-            self._name_registry.conflicts |= candidates.conflicts()
-            blocked = self._name_registry.conflicts
+        if self._source_names is not None:
+            self._source_names.conflicts |= candidates.conflicts()
+            blocked = self._source_names.conflicts
         for key in apply_names(cfg.instructions, inherited, blocked):
             logging.info(f"[{self.name}] {key[0]}#{key[1]} inherits source name '{inherited[key][0].name}' via propagation")
-            if self._name_registry is not None:
-                self._name_registry.names.setdefault(key, inherited[key])
+            if self._source_names is not None:
+                self._source_names.propagated.names.setdefault(key, inherited[key])
         self._propagated_copies = []
 
     def _is_aliased_postponed_for_propagation(self, target: Instruction, definition: Assignment) -> bool:

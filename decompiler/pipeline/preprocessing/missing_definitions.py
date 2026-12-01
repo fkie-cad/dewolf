@@ -108,7 +108,7 @@ class InsertMissingDefinitions(PipelineStage):
     def run(self, task: DecompilerTask):
         """Insert all missing definitions."""
         self._setup(task.graph)
-        self._lifted_origins = task.aliased_version_origins
+        self._lifted_origins = task.source_names.aliased_versions
         self._check_ssa_label_for_all_variables()
         self.insert_missing_definitions()
         self._check_entry_value_of_function_parameters(task.function_parameters)

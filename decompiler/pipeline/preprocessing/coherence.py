@@ -27,7 +27,7 @@ class Coherence(PipelineStage):
         occurrences = self._collect_all_occurrences(task.graph)
         conflicts = self.enforce_same_source_name(occurrences)
         conflicts |= self.infer_source_names_from_copies(task.graph, occurrences)
-        task.propagated_source_values.conflicts |= conflicts  # later stages must not name them either
+        task.source_names.conflicts |= conflicts  # later stages must not name them either
 
     def _collect_variables(self, cfg: ControlFlowGraph) -> Dict[str, Dict[int, List[Variable]]]:
         """

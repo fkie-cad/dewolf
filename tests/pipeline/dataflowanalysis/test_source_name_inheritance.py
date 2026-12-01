@@ -92,7 +92,7 @@ def test_propagation_conflict_gives_no_name():
     ExpressionPropagation().run(task)
     assert str(cfg.nodes[0].instructions[-1]) == "return p#0 + p#0"
     assert _names(cfg)["p#0"] == {None}
-    assert ("p", 0) in task.propagated_source_values.conflicts
+    assert ("p", 0) in task.source_names.conflicts
 
 
 def test_propagation_never_overwrites_existing_name():
@@ -159,7 +159,7 @@ def test_cse_conflict_gives_no_name_and_blocks_later_stages():
     task = _run_ep_dce_cse(cfg)
     assert str(cfg.nodes[0].instructions[0]) == "c0#0 = a#0 - b#0"
     assert _names(cfg)["c0#0"] == {None}
-    assert ("c0", 0) in task.propagated_source_values.conflicts
+    assert ("c0", 0) in task.source_names.conflicts
 
 
 def test_cse_temporary_from_named_definition_rhs():
@@ -185,8 +185,8 @@ def test_existing_subexpression_replacement_inherits_from_registry():
     occurrence = _sub(_var("a", 0), _var("b", 0))
     cfg = _branching_cfg([Assignment(_var("z", 1), _sub(_var("a", 0), _var("b", 0)))], occurrence, _var("z", 1))
     task = _task(cfg)
-    task.propagated_source_values.register(occurrence, [("lead", 1)])
-    task.propagated_source_values.names[("lead", 1)] = (SourceVariable("lead"), ("dwarf",))
+    task.source_names.propagated.register(occurrence, [("lead", 1)])
+    task.source_names.propagated.names[("lead", 1)] = (SourceVariable("lead"), ("dwarf",))
     CommonSubexpressionElimination().run(task)
     assert str(cfg.nodes[0].instructions[-1]) == "if(z#1 < 0x0)"
     assert _names(cfg)["z#1"] == {("lead", ("dwarf", "cse"))}
@@ -198,8 +198,8 @@ def test_registry_ignored_while_replaced_variable_still_exists():
     cfg = _branching_cfg([Assignment(_var("lead", 1, "lead"), Constant(1, int32))], first, second)
     task = _task(cfg)
     for occurrence in (first, second):
-        task.propagated_source_values.register(occurrence, [("lead", 1)])
-    task.propagated_source_values.names[("lead", 1)] = (SourceVariable("lead"), ("dwarf",))
+        task.source_names.propagated.register(occurrence, [("lead", 1)])
+    task.source_names.propagated.names[("lead", 1)] = (SourceVariable("lead"), ("dwarf",))
     CommonSubexpressionElimination().run(task)
     assert _names(cfg)["c0#0"] == {None}
 
@@ -237,7 +237,7 @@ def test_identity_elimination_never_overwrites():
 def test_identity_elimination_respects_known_conflict():
     cfg = _single_block([Assignment(_var("x", 1, "x"), _var("p", 0)), Return([_var("x", 1, "x")])])
     task = _task(cfg, [_var("p", 0)])
-    task.propagated_source_values.conflicts.add(("p", 0))
+    task.source_names.conflicts.add(("p", 0))
     IdentityElimination().run(task)
     assert _names(cfg)["p#0"] == {None}
 

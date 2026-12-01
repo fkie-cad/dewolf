@@ -24,7 +24,7 @@ from decompiler.structures.ast.ast_nodes import CodeNode
 from decompiler.structures.pseudo import Instruction, Operation
 from decompiler.structures.visitors.substitute_visitor import SubstituteVisitor
 from decompiler.task import DecompilerTask
-from decompiler.util.name_inheritance import PropagatedValueRegistry
+from decompiler.util.name_inheritance import PropagatedValueRegistry, source_name_state
 
 
 class _ExpressionSimplificationBase(PipelineStage, ABC):
@@ -32,13 +32,8 @@ class _ExpressionSimplificationBase(PipelineStage, ABC):
         max_iterations = task.options.getint("expression-simplification.max_iterations")
         debug = task.options.getboolean("pipeline.debug", fallback=False)
 
-        registry = getattr(task, "propagated_source_values", None)
-        self._simplify_instructions(
-            self._get_instructions(task),
-            max_iterations,
-            debug,
-            registry if isinstance(registry, PropagatedValueRegistry) else None,
-        )
+        state = source_name_state(task)
+        self._simplify_instructions(self._get_instructions(task), max_iterations, debug, state.propagated if state else None)
 
     @abstractmethod
     def _get_instructions(self, task: DecompilerTask) -> list[Instruction]:

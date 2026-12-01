@@ -6,7 +6,7 @@ Only Variable.provenance is set (not part of the identity, not printed), so no d
 from __future__ import annotations
 
 from collections import defaultdict
-from dataclasses import replace
+from dataclasses import dataclass, field, replace
 from typing import Callable, DefaultDict, Dict, FrozenSet, Iterable, Iterator, List, Optional, Set, Tuple
 
 from decompiler.structures.pseudo.expressions import DataflowObject, Expression, SourceVariable, Variable, VariableProvenance
@@ -171,13 +171,11 @@ class PropagatedValueRegistry:
     do not match; the objects are kept alive so ids are not reused. One object may stand for several variables.
 
     `names`: the (source variable, name_via) of each replaced variable, for CSE.
-    `conflicts`: variables with conflicting candidates in some stage; no later stage names them.
     """
 
     def __init__(self):
         self._entries: Dict[int, Tuple[DataflowObject, FrozenSet[SsaKey]]] = {}
         self.names: Dict[SsaKey, NameChain] = {}
-        self.conflicts: Set[SsaKey] = set()
 
     def __len__(self) -> int:
         return len(self._entries)
@@ -212,3 +210,18 @@ class PropagatedValueRegistry:
                 if vanished(replaced) and (name_chain := self.names.get(replaced)) is not None:
                     result.append(name_chain)
         return result
+
+
+@dataclass
+class SourceNameState:
+    """Source-name metadata of one task, shared by the stages; it does not influence the decompiler."""
+
+    aliased_versions: Dict[Tuple[str, int], VariableProvenance] = field(default_factory=dict)  # lifter's lookup per memory version
+    propagated: PropagatedValueRegistry = field(default_factory=PropagatedValueRegistry)  # values propagation substituted, for CSE
+    conflicts: Set[SsaKey] = field(default_factory=set)  # conflicting candidates in some stage: no later stage names them
+
+
+def source_name_state(task) -> Optional[SourceNameState]:
+    """The task's SourceNameState, or None (e.g. a mocked task in tests)."""
+    state = getattr(task, "source_names", None)
+    return state if isinstance(state, SourceNameState) else None

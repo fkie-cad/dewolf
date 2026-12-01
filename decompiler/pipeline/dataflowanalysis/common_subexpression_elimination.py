@@ -19,13 +19,14 @@ from decompiler.task import DecompilerTask
 from decompiler.util.name_inheritance import (
     NameCandidates,
     NameChain,
-    PropagatedValueRegistry,
+    SourceNameState,
     SsaKey,
     apply_names,
     collect_occurrences,
     is_name_target,
     name_chain_of,
     resolve_candidates,
+    source_name_state,
     ssa_key,
 )
 from networkx import dfs_postorder_nodes
@@ -136,9 +137,10 @@ class _CseSourceNames:
     never overwritten.
     """
 
-    def __init__(self, cfg: ControlFlowGraph, registry: Optional[PropagatedValueRegistry]):
+    def __init__(self, cfg: ControlFlowGraph, state: Optional[SourceNameState]):
         self._cfg = cfg
-        self._registry = registry
+        self._state = state
+        self._registry = state.propagated if state is not None else None
         self._existing = set(collect_occurrences(cfg.instructions))
         self._candidates = NameCandidates()
 
@@ -165,7 +167,7 @@ class _CseSourceNames:
     def name_for_new_temporary(
         self, temporary: Variable, expression: Expression, instructions: Iterable[Instruction]
     ) -> Optional[NameChain]:
-        """The (name, chain) the new temporary for expression inherits, or None (a conflict is recorded in the registry)."""
+        """The (name, chain) the new temporary for expression inherits, or None (a conflict is recorded)."""
         instructions = list(instructions)
         candidates = self._registered_candidates(expression, instructions)
         for instruction in instructions:
@@ -178,17 +180,17 @@ class _CseSourceNames:
             ):
                 candidates.append(name_chain)
         if (resolved := resolve_candidates(candidates)) is None:
-            if candidates and self._registry is not None:
-                self._registry.conflicts.add(ssa_key(temporary))
+            if candidates and self._state is not None:
+                self._state.conflicts.add(ssa_key(temporary))
             return None
         return resolved[0], resolved[1] + ("cse",)
 
     def apply(self) -> None:
         """Apply the names collected for existing variables (all occurrences of each SSA variable)."""
         blocked = set()
-        if self._registry is not None:
-            self._registry.conflicts |= self._candidates.conflicts()
-            blocked = self._registry.conflicts
+        if self._state is not None:
+            self._state.conflicts |= self._candidates.conflicts()
+            blocked = self._state.conflicts
         for key in apply_names(self._cfg.instructions, names := self._candidates.resolve(), blocked):
             info(f"[common-subexpression-elimination] {key[0]}#{key[1]} inherits source name '{names[key][0].name}' via cse")
 
@@ -482,8 +484,7 @@ class CommonSubexpressionElimination(PipelineStage):
         )
         self._string_threshold = max(task.options.getint(f"{self.name}.string_threshold"), 2)
         self._min_string_length = task.options.getint(f"{self.name}.min_string_length", fallback=8)
-        registry = getattr(task, "propagated_source_values", None)
-        source_names = _CseSourceNames(task.graph, registry if isinstance(registry, PropagatedValueRegistry) else None)
+        source_names = _CseSourceNames(task.graph, source_name_state(task))
         ExistingSubexpressionReplacer(task.graph, task.graph.dominator_tree, source_names=source_names).replace(task.graph.root)
         definition_generator = DefinitionGenerator.from_cfg(task.graph)
         self.eliminate_common_subexpressions(definition_generator, source_names)
