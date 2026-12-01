@@ -21,10 +21,11 @@ def var(name: str, label: int, provenance=None, **kwargs) -> Variable:
     return Variable(name, i32, ssa_label=label, provenance=provenance, **kwargs)
 
 
-def run_coherence(*instructions):
+def run_coherence(*instructions) -> DecompilerTask:
     cfg = ControlFlowGraph()
     cfg.add_node(BasicBlock(0, instructions=list(instructions)))
-    Coherence().run(DecompilerTask(name="test", function_identifier="", cfg=cfg))
+    Coherence().run(task := DecompilerTask(name="test", function_identifier="", cfg=cfg))
+    return task
 
 
 def naming(variable: Variable):
@@ -51,12 +52,13 @@ def test_coherence_tags_filled_names_and_keeps_dwarf():
 
 
 def test_coherence_conflict_gives_no_name():
-    run_coherence(
+    task = run_coherence(
         Assignment(var("x", 1, dwarf("a")), Constant(0, i32)),
         Assignment(var("x", 2, dwarf("b")), Constant(1, i32)),
         Return([x3 := var("x", 3)]),
     )
     assert naming(x3) == (None, ())
+    assert task.propagated_source_values.conflicts == {("x", 3)}  # later stages must not name it either
 
 
 def test_coherence_same_name_of_different_source_variables_is_a_conflict():
@@ -100,12 +102,13 @@ def test_copy_rule_names_unnamed_side():
 
 def test_copy_rule_conflict_gives_no_name():
     """t#0 copied to/from two differently named variables: ambiguous -> no name."""
-    run_coherence(
+    task = run_coherence(
         Assignment(t0 := var("t", 0), var("x", 1, dwarf("count"))),
         Assignment(var("y", 1, dwarf("total")), var("t", 0)),
         Return([t0u := var("t", 0)]),
     )
     assert naming(t0) == naming(t0u) == (None, ())
+    assert task.propagated_source_values.conflicts == {("t", 0)}
 
 
 def test_copy_rule_never_overwrites_and_ignores_both_named():

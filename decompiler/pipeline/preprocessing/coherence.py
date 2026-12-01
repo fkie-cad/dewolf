@@ -25,8 +25,9 @@ class Coherence(PipelineStage):
         self.enforce_same_aliased_value(variables)
         # source names: every occurrence, so all occurrences of an SSA variable share one origin
         occurrences = self._collect_all_occurrences(task.graph)
-        self.enforce_same_source_name(occurrences)
-        self.infer_source_names_from_copies(task.graph, occurrences)
+        conflicts = self.enforce_same_source_name(occurrences)
+        conflicts |= self.infer_source_names_from_copies(task.graph, occurrences)
+        task.propagated_source_values.conflicts |= conflicts  # later stages must not name them either
 
     def _collect_variables(self, cfg: ControlFlowGraph) -> Dict[str, Dict[int, List[Variable]]]:
         """
@@ -77,7 +78,7 @@ class Coherence(PipelineStage):
                     info(f"[{self.name}] Set variable {variable_name} to be aliased in all of its instances.")
                     break
 
-    def enforce_same_source_name(self, variables: Dict[str, Dict[int, List[Variable]]]) -> None:
+    def enforce_same_source_name(self, variables: Dict[str, Dict[int, List[Variable]]]) -> Set[Tuple[str, Optional[int]]]:
         """Harmonize the DWARF source name across all SSA versions of a variable name.
 
         All SSA versions sharing a base name are versions of one Binary Ninja variable, i.e. the same
@@ -91,9 +92,13 @@ class Coherence(PipelineStage):
         each filled SSA version gets one fresh record (dataclasses.replace of an existing origin of that
         version, keeping its location fields, or a minimal VariableProvenance) bound to all its occurrences.
         An unnamed occurrence of an already named version (same SSA variable) is bound to that version's origin.
+        Returns the unnamed versions of conflicting variables (conflicts).
         """
+        conflicts = set()
         for variable_name, versions in variables.items():
             sources = {self._source(instance) for instances in versions.values() for instance in instances} - {None}
+            if len(sources) > 1:
+                conflicts |= {(variable_name, label) for label, instances in versions.items() if self._version_source(instances) is None}
             if len(sources) != 1:
                 continue
             (source,) = sources
@@ -112,8 +117,11 @@ class Coherence(PipelineStage):
                     if self._source(instance) is None:
                         instance.provenance = origin
             info(f"[{self.name}] Harmonized source name of {variable_name} to '{source.name}' across its versions.")
+        return conflicts
 
-    def infer_source_names_from_copies(self, cfg: ControlFlowGraph, variables: Dict[str, Dict[int, List[Variable]]]) -> None:
+    def infer_source_names_from_copies(
+        self, cfg: ControlFlowGraph, variables: Dict[str, Dict[int, List[Variable]]]
+    ) -> Set[Tuple[str, Optional[int]]]:
         """Name an unnamed SSA variable from a plain copy with a named one: name_via=("copy",).
 
         Rule: for a plain copy `a#i = b#j` (an Assignment, not a Phi, whose destination and value are both
@@ -122,6 +130,7 @@ class Coherence(PipelineStage):
         the whole CFG first; an SSA variable is named only if it has exactly one candidate name (any
         conflict -> no name). Only names existing before this step (dwarf / coherence) are used as
         sources, so inference is one hop and never chains. Existing names are never overwritten.
+        Returns the variables with conflicting candidates (conflicts).
         """
         known: Dict[Tuple[str, Optional[int]], Optional[SourceVariable]] = {
             (name, ssa_label): self._version_source(instances)
@@ -141,6 +150,7 @@ class Coherence(PipelineStage):
                 candidates[destination].add(value_name)
             elif value_name is None and destination_name is not None:
                 candidates[value].add(destination_name)
+        conflicts = {key for key, names in candidates.items() if len(names) > 1}
         for (name, ssa_label), names in candidates.items():
             if len(names) != 1:
                 continue
@@ -155,6 +165,7 @@ class Coherence(PipelineStage):
             for instance in instances:
                 instance.provenance = origin
             info(f"[{self.name}] Named {name}#{ssa_label} '{source.name}' from a copy.")
+        return conflicts
 
     @staticmethod
     def _is_plain_copy(instruction) -> bool:
