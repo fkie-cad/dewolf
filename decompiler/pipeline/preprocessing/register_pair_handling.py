@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections import namedtuple
 from logging import info
-from typing import Dict, List, Tuple
+from typing import Dict, List, Set, Tuple
 
 from decompiler.pipeline.stage import PipelineStage
 from decompiler.structures.graphs.cfg import BasicBlock, ControlFlowGraph
@@ -14,6 +14,7 @@ from decompiler.structures.pseudo.expressions import Constant, RegisterPair, Var
 from decompiler.structures.pseudo.instructions import Assignment, GenericBranch, Instruction
 from decompiler.structures.pseudo.operations import BinaryOperation, OperationType
 from decompiler.task import DecompilerTask
+from decompiler.util.name_inheritance import SsaKey, name_chain_of, resolve_candidates, source_name_state, ssa_key
 
 DEFAULT_REGISTER_SIZE = 32
 BYTE_SIZE = 8
@@ -34,13 +35,17 @@ class RegisterPairHandling(PipelineStage):
         self._use_map = None
         self._locations = None
         self._dominator_tree = None
+        self._conflicts: Set[SsaKey] = set()  # loc_N whose halves name different source variables
 
     def run(self, task: DecompilerTask) -> None:
         """Run the task eliminating all register pairs from the given cfg."""
         self.cfg = task.graph
         self._def_map, self._use_map, self._locations = self._parse_cfg(self.cfg)
         self._dominator_tree = self.cfg.dominator_tree
+        self._conflicts = set()
         self._handle_register_pairs()
+        if (state := source_name_state(task)) is not None:
+            state.conflicts |= self._conflicts  # later stages must not name them either
 
     @staticmethod
     def _parse_cfg(cfg: ControlFlowGraph) -> Tuple[DefMap, UseMap, Dict[Instruction, RegisterPairHandling.instruction_location]]:
@@ -75,6 +80,8 @@ class RegisterPairHandling(PipelineStage):
                 continue
             info(f"[{self.name}] eliminate register pair {str(register_pair)}")
             replacement_variable: Variable = self._get_replacement_variable(register_pair, variable_postfix)
+            if self._halves_name_different_sources(register_pair):
+                self._conflicts.add(ssa_key(replacement_variable))
             if definition := self._def_map.get(register_pair):
                 definition_location = self._locations[definition]
                 self._replace_definition_of_register_pair(definition_location.basic_block, definition, replacement_variable)
@@ -120,21 +127,23 @@ class RegisterPairHandling(PipelineStage):
 
     @staticmethod
     def _get_replacement_variable(register_pair: RegisterPair, counter) -> Variable:
-        """Generate a replacement variable for the given register pair.
+        """Generate the replacement variable loc_N of the register pair.
 
-        When both register halves resolve to the same DWARF source variable, the pair is one source
-        variable split across two registers, so carry that source name onto the replacement. A synthetic
-        pair (e.g. a 64-bit multiplication result) has no shared name and its replacement stays unset;
-        so does a pair where only one half is named (the other half may be an unrelated value).
-        name_via: the halves' common chain (this stage runs before Coherence, so in practice ("dwarf",));
-        if the halves agree on the name but were named differently, the name is dropped (conflict -> no name).
+        Named only if both halves name the same source variable (one source value split over two registers),
+        with the preferred of their chains. Only one half named: unnamed, the other half may hold an unrelated
+        value. Halves with different source variables: unnamed and a conflict (see _halves_name_different_sources).
         """
-        high, low = register_pair.high.provenance, register_pair.low.provenance
+        high, low = name_chain_of(register_pair.high), name_chain_of(register_pair.low)
         provenance = None
-        if high is not None and low is not None and high.source is not None and (high.source, high.name_via) == (low.source, low.name_via):
+        if high is not None and low is not None and (name_chain := resolve_candidates([high, low])) is not None:
             # only the name: loc_N lives in both registers, the halves' location fields do not fit
-            provenance = VariableProvenance.of_source(high.source, high.name_via)
+            provenance = VariableProvenance.of_source(*name_chain)
         return Variable(f"loc_{counter}", register_pair.type, 0, provenance=provenance)
+
+    @staticmethod
+    def _halves_name_different_sources(register_pair: RegisterPair) -> bool:
+        high, low = name_chain_of(register_pair.high), name_chain_of(register_pair.low)
+        return high is not None and low is not None and high[0] != low[0]
 
     def _replace_definition_of_register_pair(
         self, basic_block: BasicBlock, definition_of_register_pair: Assignment, replacement: Variable

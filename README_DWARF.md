@@ -34,20 +34,23 @@ The first element is the **root**, which is how the name first appeared. Every f
 an **inheritance step**, in which the decompiler replaced a named variable by another one and the
 replacement took over the name.
 
-| Mechanism     | Kind      | Stage                                              |
-| ------------- | --------- | -------------------------------------------------- |
-| `dwarf`       | observed  | lifter (+ mem-phi conversion, missing definitions) |
-| `coherence`   | inferred  | coherence (preprocessing)                          |
-| `copy`        | inferred  | coherence (preprocessing)                          |
-| `propagation` | inherited | expression propagation                             |
-| `cse`         | inherited | common subexpression elimination                   |
-| `identity`    | inherited | identity elimination                               |
+| Mechanism     | Kind      | Stage                                                 |
+| ------------- | --------- | ----------------------------------------------------- |
+| `dwarf`       | observed  | lifter (+ mem-phi conversion, missing definitions)    |
+| `coherence`   | inferred  | coherence (+ mem-phi conversion, missing definitions) |
+| `copy`        | inferred  | coherence (preprocessing)                             |
+| `propagation` | inherited | expression propagation                                |
+| `cse`         | inherited | common subexpression elimination                      |
+| `identity`    | inherited | identity elimination                                  |
 
 Rules:
-- `dwarf`: exactly one DWARF variable is in scope and in the storage at `value_address` and at every use
-  (addresses without any match are ignored). Several → no name, and the version is marked `dwarf_ambiguous`.
-  Parameters are also matched by position. Aliased versions that mem-phi conversion or missing definitions
-  create get the lifter's lookup for their memory version.
+- `dwarf`: the DWARF variables in scope and in the storage are looked up at `value_address` and at every use;
+  the name is the one variable all these addresses have in common (addresses without any match are ignored).
+  Several → no name, and the version is marked `dwarf_ambiguous`, unless it is a register parameter:
+  Binary Ninja's parameter position then picks the DWARF parameter (for every SSA version of that parameter).
+  DWARF functions are found by entry address; locals of inlined functions count with the inlined address ranges.
+  Aliased versions that mem-phi conversion or missing definitions create get the lifter's lookup for their
+  memory version.
 - `coherence`: all named SSA versions of a Binary Ninja variable agree → the unnamed versions get the name;
   not if DWARF puts several source variables in the storage.
 - `copy`: `a = b` with exactly one side named → the other side gets the name (one hop), only for pure
@@ -62,7 +65,9 @@ Two names are the same only if `source_name` and `source_id` match. A variable w
 disagree is a conflict: it gets no name, and no later stage names it either.
 
 Not named: 
-- a register pair (`loc_N`) unless both halves have the same name and chain; 
+- a register pair (`loc_N`) unless both halves name the same source variable (then it takes their name and
+  preferred chain without an own step); halves with different source variables are a conflict. Rare in practice:
+  DWARF describes a value split over two registers with `DW_OP_piece`, which is not matched; 
 - `tmp_N` from the instruction length handler (created after out-of-SSA); 
 - variables the edge pruner creates (not in the default pipeline).
 

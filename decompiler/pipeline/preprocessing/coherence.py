@@ -3,14 +3,14 @@
 from collections import defaultdict
 from itertools import chain
 from logging import info
-from typing import DefaultDict, Dict, Iterator, List, Optional, Set, Tuple
+from typing import DefaultDict, Dict, Iterable, Iterator, List, Optional, Set, Tuple
 
 from decompiler.pipeline.stage import PipelineStage
 from decompiler.structures.graphs.cfg import ControlFlowGraph
 from decompiler.structures.pseudo.expressions import SourceVariable, Variable
 from decompiler.structures.pseudo.instructions import Assignment
 from decompiler.task import DecompilerTask
-from decompiler.util.name_inheritance import iter_variable_occurrences, provenance_with_source
+from decompiler.util.name_inheritance import SsaKey, iter_variable_occurrences, provenance_with_source
 
 
 class Coherence(PipelineStage):
@@ -25,9 +25,8 @@ class Coherence(PipelineStage):
         self.enforce_same_aliased_value(variables)
         # source names: every occurrence, so all occurrences of an SSA variable share one provenance
         occurrences = self._collect_all_occurrences(task.graph)
-        conflicts = self.enforce_same_source_name(occurrences)
-        conflicts |= self.infer_source_names_from_copies(task.graph, occurrences)
-        task.source_names.conflicts |= conflicts  # later stages must not name them either
+        task.source_names.conflicts |= self.enforce_same_source_name(occurrences)  # later stages must not name them either
+        task.source_names.conflicts |= self.infer_source_names_from_copies(task.graph, occurrences, task.source_names.conflicts)
 
     def _collect_variables(self, cfg: ControlFlowGraph) -> Dict[str, Dict[int, List[Variable]]]:
         """
@@ -120,7 +119,7 @@ class Coherence(PipelineStage):
         return conflicts
 
     def infer_source_names_from_copies(
-        self, cfg: ControlFlowGraph, variables: Dict[str, Dict[int, List[Variable]]]
+        self, cfg: ControlFlowGraph, variables: Dict[str, Dict[int, List[Variable]]], blocked: Iterable[SsaKey] = ()
     ) -> Set[Tuple[str, Optional[int]]]:
         """Name an unnamed SSA variable from a plain copy with a named one: name_via=("copy",).
 
@@ -130,8 +129,9 @@ class Coherence(PipelineStage):
         the whole CFG first; an SSA variable is named only if it has exactly one candidate name (any
         conflict -> no name). Only names existing before this step (dwarf / coherence) are used as
         sources, so inference is one hop and never chains. Existing names are never overwritten.
-        Returns the variables with conflicting candidates (conflicts).
+        Variables in blocked (known conflicts) are not named. Returns the variables with conflicting candidates (conflicts).
         """
+        blocked = set(blocked)
         known: Dict[Tuple[str, Optional[int]], Optional[SourceVariable]] = {
             (name, ssa_label): self._version_source(instances)
             for name, versions in variables.items()
@@ -152,7 +152,7 @@ class Coherence(PipelineStage):
                 candidates[value].add(destination_name)
         conflicts = {key for key, names in candidates.items() if len(names) > 1}
         for (name, ssa_label), names in candidates.items():
-            if len(names) != 1:
+            if len(names) != 1 or (name, ssa_label) in blocked:
                 continue
             (source,) = names
             instances = variables[name][ssa_label]

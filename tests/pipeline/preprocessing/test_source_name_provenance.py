@@ -61,6 +61,18 @@ def test_coherence_conflict_gives_no_name():
     assert task.source_names.conflicts == {("x", 3)}  # later stages must not name it either
 
 
+def test_copy_rule_skips_coherence_conflicts():
+    """x#3 is a coherence conflict: a copy from a named variable must not name it."""
+    task = run_coherence(
+        Assignment(var("x", 1, dwarf("a")), Constant(0, i32)),
+        Assignment(var("x", 2, dwarf("b")), Constant(1, i32)),
+        Assignment(x3 := var("x", 3), var("y", 1, dwarf("c"))),
+        Return([x3u := var("x", 3)]),
+    )
+    assert naming(x3) == naming(x3u) == (None, ())
+    assert ("x", 3) in task.source_names.conflicts
+
+
 def test_coherence_same_name_of_different_source_variables_is_a_conflict():
     """Two source variables named i (e.g. two loops) have different DIE offsets: no coherence name."""
     run_coherence(
@@ -161,6 +173,18 @@ def test_register_pair_replacement_name():
     assert RegisterPairHandling._get_replacement_variable(RegisterPair(high, low, Integer.int64_t()), 0).provenance is None
     low, high = var("eax", 1, dwarf("v")), var("edx", 1, dwarf("w"))
     assert RegisterPairHandling._get_replacement_variable(RegisterPair(high, low, Integer.int64_t()), 0).provenance is None
+
+
+def test_register_pair_halves_with_different_sources_are_a_conflict():
+    """Different source variables in the halves: loc_N unnamed and recorded as a conflict; same source: named with the preferred chain."""
+    a_dwarf, a_coherence = dwarf("a"), VariableProvenance.of_source(SourceVariable("a"), ("coherence",))
+    same = RegisterPair(var("edx", 1, a_coherence), var("eax", 1, a_dwarf), Integer.int64_t())
+    assert naming(RegisterPairHandling._get_replacement_variable(same, 0)) == ("a", ("dwarf",))
+    assert not RegisterPairHandling._halves_name_different_sources(same)
+    different = RegisterPair(var("edx", 1, dwarf("b")), var("eax", 1, a_dwarf), Integer.int64_t())
+    assert RegisterPairHandling._halves_name_different_sources(different)
+    one_named = RegisterPair(var("edx", 1), var("eax", 1, a_dwarf), Integer.int64_t())
+    assert not RegisterPairHandling._halves_name_different_sources(one_named)
 
 
 def test_synthesized_version_prefers_existing_then_lifted_dwarf():

@@ -71,6 +71,18 @@ def test_propagation_inherits_name_of_replaced_variable():
     assert _names(cfg)["p#0"] == {("dist", ("dwarf", "propagation"))}
 
 
+def test_propagation_passes_no_name_through_a_known_conflict():
+    """dist#1 replaced by v#1, v#1 replaced by w#0; v#1 is a known conflict: w#0 does not get 'dist' through it."""
+    cfg = _single_block([Return([_var("w", 0)])])
+    task = _task(cfg)
+    task.source_names.conflicts.add(("v", 1))
+    stage = ExpressionPropagation()
+    stage._source_names = task.source_names
+    stage._propagated_copies = [(("dist", 1), (SourceVariable("dist"), ("dwarf",)), ("v", 1)), (("v", 1), None, ("w", 0))]
+    stage._inherit_propagated_names(cfg)
+    assert _names(cfg)["w#0"] == {None}
+
+
 def test_propagation_extends_inferred_chain():
     cfg = _single_block(
         [Assignment(_var("dist", 1, "dist", ("coherence",)), _var("p", 0)), Return([_var("dist", 1, "dist", ("coherence",))])]

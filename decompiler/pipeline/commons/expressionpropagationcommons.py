@@ -187,6 +187,8 @@ class ExpressionPropagationBase(PipelineStage, ABC):
             return
         replaced = ssa_key(destination)
         name_chain = resolve_candidates(nc for nc in (name_chain_of(destination), name_chain_of(var)) if nc is not None)
+        if self._source_names is not None and replaced in self._source_names.conflicts:
+            name_chain = None  # a known conflict passes no name on
         if isinstance(value_copy, Variable):
             if is_name_target(value_copy) and ssa_key(value_copy) != replaced:
                 self._propagated_copies.append((replaced, name_chain, ssa_key(value_copy)))
@@ -206,22 +208,21 @@ class ExpressionPropagationBase(PipelineStage, ABC):
         if not self._propagated_copies:
             return
         used: Set[SsaKey] = {ssa_key(variable) for instruction in cfg.instructions for variable in instruction.requirements}
+        blocked: Set[SsaKey] = self._source_names.conflicts if self._source_names is not None else set()
         inherited: Dict[SsaKey, NameChain] = {}
         for _ in range(len(self._propagated_copies) + 1):
             candidates = NameCandidates()
             for replaced, name_chain, replacement in self._propagated_copies:
-                if replaced in used:
-                    continue
+                if replaced in used or replaced in blocked:
+                    continue  # a known conflict neither gets nor passes on a name
                 if (source := name_chain or inherited.get(replaced)) is not None:
                     candidates.add(replacement, (source[0], source[1] + ("propagation",)))
             resolved = candidates.resolve()
             if resolved == inherited:
                 break
             inherited = resolved
-        blocked = set()
         if self._source_names is not None:
             self._source_names.conflicts |= candidates.conflicts()
-            blocked = self._source_names.conflicts
         for key in apply_names(cfg.instructions, inherited, blocked):
             logging.info(f"[{self.name}] {key[0]}#{key[1]} inherits source name '{inherited[key][0].name}' via propagation")
             if self._source_names is not None:
