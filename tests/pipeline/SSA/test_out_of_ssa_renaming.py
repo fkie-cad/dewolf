@@ -1145,3 +1145,17 @@ def test_simple_renaming_keeps_global_names_and_provenance():
     assert renamer.renaming_map[x1].name == "x_1"
     assert renamer.renaming_map[x1].is_aliased
     assert renamer.renaming_map[x1].provenance is provenance
+
+
+def test_renamed_occurrence_keeps_the_provenance_of_its_own_ssa_variable():
+    """Every renamed occurrence carries the provenance of the SSA variable it replaces, not the one of the object in the renaming map."""
+    provenance_1, provenance_2 = VariableProvenance("StackVariableSourceType", -8), VariableProvenance("StackVariableSourceType", -16)
+    x1 = Variable("x", Integer.int32_t(), 1, provenance=provenance_1)
+    x1_use = Variable("x", Integer.int32_t(), 1, provenance=provenance_2)
+    cfg = ControlFlowGraph()
+    cfg.add_node(BasicBlock(0, [Assignment(x1, Constant(5, Integer.int32_t())), Return([x1_use])]))
+    task = decompiler_task(cfg, SSAOptions.conditional)
+    renamer = _conditional_renamer(task, InterferenceGraph(cfg))
+    renamer.rename()
+    definition, use = cfg.nodes[0].instructions[0].destination, cfg.nodes[0].instructions[1].values[0]
+    assert definition.provenance is provenance_1 and use.provenance is provenance_2

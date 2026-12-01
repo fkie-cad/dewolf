@@ -25,7 +25,8 @@ class Coherence(PipelineStage):
         self.enforce_same_aliased_value(variables)
         # source names: every occurrence, so all occurrences of an SSA variable share one provenance
         occurrences = self._collect_all_occurrences(task.graph)
-        task.source_names.conflicts |= self.enforce_same_source_name(occurrences)  # later stages must not name them either
+        task.source_names.conflicts |= self.enforce_one_provenance_per_ssa_variable(occurrences)  # later stages must not name them either
+        task.source_names.conflicts |= self.enforce_same_source_name(occurrences)
         task.source_names.conflicts |= self.infer_source_names_from_copies(task.graph, occurrences, task.source_names.conflicts)
 
     def _collect_variables(self, cfg: ControlFlowGraph) -> Dict[str, Dict[int, List[Variable]]]:
@@ -76,6 +77,26 @@ class Coherence(PipelineStage):
                     )
                     info(f"[{self.name}] Set variable {variable_name} to be aliased in all of its instances.")
                     break
+
+    def enforce_one_provenance_per_ssa_variable(self, variables: Dict[str, Dict[int, List[Variable]]]) -> Set[Tuple[str, Optional[int]]]:
+        """Give all occurrences of an SSA variable one provenance, so that it can be read from any of them.
+
+        All occurrences name the same source variable (or none): they share the provenance of a named occurrence.
+        They name different source variables: none of them is named, and the SSA variable is a conflict (returned).
+        """
+        conflicts = set()
+        for variable_name, versions in variables.items():
+            for ssa_label, instances in versions.items():
+                named = [instance for instance in instances if self._source(instance) is not None]
+                if len({self._source(instance) for instance in named}) > 1:
+                    conflicts.add((variable_name, ssa_label))
+                    for instance in named:
+                        instance.provenance = instance.provenance.named(None, ())
+                    info(f"[{self.name}] {variable_name}#{ssa_label}: occurrences name different source variables, no name.")
+                elif named:
+                    for instance in instances:
+                        instance.provenance = named[0].provenance
+        return conflicts
 
     def enforce_same_source_name(self, variables: Dict[str, Dict[int, List[Variable]]]) -> Set[Tuple[str, Optional[int]]]:
         """Harmonize the DWARF source name across all SSA versions of a variable name.

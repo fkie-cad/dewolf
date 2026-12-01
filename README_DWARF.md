@@ -64,6 +64,10 @@ Examples: `("dwarf",)`, `("dwarf", "cse")`, `("coherence", "propagation")`.
 Two names are the same only if `source_name` and `source_id` match. A variable whose candidates
 disagree is a conflict: it gets no name, and no later stage names it either.
 
+All occurrences of an SSA variable share one provenance (coherence): if they name different source
+variables, none is named and it is a conflict. After out-of-SSA each renamed occurrence keeps the provenance
+of the SSA variable it replaced (`ssa_name`), not the one of its class: a class may contain several source variables.
+
 Not named: 
 - a register pair (`loc_N`) unless both halves name the same source variable (then it takes their name and
   preferred chain without an own step); halves with different source variables are a conflict. Rare in practice:

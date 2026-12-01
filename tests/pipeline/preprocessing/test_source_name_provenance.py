@@ -51,6 +51,15 @@ def test_coherence_tags_filled_names_and_keeps_dwarf():
     assert naming(other) == (None, ())
 
 
+def test_occurrences_of_one_ssa_variable_share_one_provenance():
+    """Occurrences of x#1 agree: all share the named provenance. They disagree: none is named, x#1 is a conflict."""
+    run_coherence(Assignment(x1 := var("x", 1, dwarf("a")), Constant(0, i32)), Return([x1u := var("x", 1)]))
+    assert x1u.provenance is x1.provenance
+    task = run_coherence(Assignment(y1 := var("y", 1, dwarf("a")), Constant(0, i32)), Return([y1u := var("y", 1, dwarf("b"))]))
+    assert naming(y1) == naming(y1u) == (None, ())
+    assert ("y", 1) in task.source_names.conflicts
+
+
 def test_coherence_conflict_gives_no_name():
     task = run_coherence(
         Assignment(var("x", 1, dwarf("a")), Constant(0, i32)),
