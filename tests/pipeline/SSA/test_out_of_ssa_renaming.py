@@ -848,7 +848,7 @@ def _conditional_renamer(task, interference_graph: InterferenceGraph) -> Conditi
 
 
 def test_conditional_renaming_relation(graph_with_relation):
-    """Variables joined by a Relation get the same name, unrelated variables keep their own name."""
+    """Variables joined by a Relation get the same name, unrelated variables get their own name."""
     task, interference_graph = graph_with_relation
     conditional_variable_renamer = _conditional_renamer(task, interference_graph)
 
@@ -858,13 +858,13 @@ def test_conditional_renaming_relation(graph_with_relation):
     eax_7 = Variable("eax_7", Integer(32, True), 8, False, None)
 
     assert conditional_variable_renamer.renaming_map == {
-        var_28: Variable("var_28", Pointer(Integer(32, True), 32)),
-        edx_3: Variable("edx_3", Integer(32, True)),
-        eax_7: Variable("eax_7", Integer(32, True)),
-        var_1c[0]: Variable("var_1c", Integer(32, True), is_aliased=True),
-        var_1c[2]: Variable("var_1c", Integer(32, True), is_aliased=True),
-        var_1c[3]: Variable("var_1c__0", Integer(32, True), is_aliased=True),
-        var_1c[4]: Variable("var_1c__0", Integer(32, True), is_aliased=True),
+        var_28: Variable("var_1", Pointer(Integer(32, True), 32)),
+        edx_3: Variable("var_2", Integer(32, True)),
+        eax_7: Variable("var_3", Integer(32, True)),
+        var_1c[0]: Variable("var_0", Integer(32, True), is_aliased=True),
+        var_1c[2]: Variable("var_0", Integer(32, True), is_aliased=True),
+        var_1c[3]: Variable("var_4", Integer(32, True), is_aliased=True),
+        var_1c[4]: Variable("var_4", Integer(32, True), is_aliased=True),
     }
 
 
@@ -893,10 +893,10 @@ def test_conditional_renaming():
     renamer = _conditional_renamer(task, InterferenceGraph(cfg))
 
     assert renamer.renaming_map == {
-        a0: Variable("a", Integer.int32_t()),
-        b1: Variable("b", Integer.int32_t()),
-        b2: Variable("b", Integer.int32_t()),
-        d3: Variable("d", Integer.int32_t()),
+        a0: Variable("var_0", Integer.int32_t()),
+        b1: Variable("var_1", Integer.int32_t()),
+        b2: Variable("var_1", Integer.int32_t()),
+        d3: Variable("var_2", Integer.int32_t()),
     }
 
 
@@ -920,8 +920,8 @@ def test_conditional_renaming_interfering_copy():
     renamer = _conditional_renamer(task, InterferenceGraph(cfg))
 
     assert renamer.renaming_map == {
-        x0: Variable("x", Integer.int32_t()),
-        x1: Variable("x__0", Integer.int32_t()),
+        x0: Variable("var_0", Integer.int32_t()),
+        x1: Variable("var_1", Integer.int32_t()),
     }
 
 
@@ -954,6 +954,34 @@ def test_conditional_lp_in_rounds_keeps_last_solution():
 
     assert not graph.has_edge(nodes[0], nodes[1])
     assert graph.number_of_edges() == 10
+
+
+def test_conditional_renaming_names_classes_var_i_except_global_and_argument():
+    """The global variable var_0 and the argument a keep their names, every other class gets the name var_i, skipping var_0."""
+    a0, x1, y2 = Variable("a", Integer.int32_t(), 0), Variable("x", Integer.int32_t(), 1), Variable("y", Integer.int32_t(), 2)
+    g1 = GlobalVariable("var_0", Integer.int32_t(), Constant(0, Integer.int32_t()), ssa_label=1)
+    cfg = ControlFlowGraph()
+    cfg.add_node(
+        BasicBlock(
+            0,
+            [
+                Assignment(x1, BinaryOperation(OperationType.plus, [a0, Constant(1, Integer.int32_t())])),
+                Assignment(g1, x1),
+                Assignment(y2, BinaryOperation(OperationType.plus, [g1, Constant(2, Integer.int32_t())])),
+                Return([BinaryOperation(OperationType.plus, [x1, y2])]),
+            ],
+        )
+    )
+    task = decompiler_task(cfg, SSAOptions.conditional, [Variable("a", Integer.int32_t())])
+    renamer = _conditional_renamer(task, InterferenceGraph(cfg, task.function_parameters))
+
+    assert renamer.renaming_map == {
+        a0: Variable("a", Integer.int32_t()),
+        x1: Variable("var_1", Integer.int32_t()),
+        g1: GlobalVariable("var_0", Integer.int32_t(), Constant(0, Integer.int32_t())),
+        y2: Variable("var_2", Integer.int32_t()),
+    }
+    assert isinstance(renamer.renaming_map[g1], GlobalVariable)
 
 
 def test_conditional_renaming_argument_keeps_its_name():
@@ -989,7 +1017,7 @@ def test_conditional_renaming_aliased_with_different_types():
     task = decompiler_task(cfg, SSAOptions.conditional)
     renamer = _conditional_renamer(task, InterferenceGraph(cfg))
 
-    assert renamer.renaming_map[x1] == renamer.renaming_map[x2] == Variable("x", Integer.int32_t(), is_aliased=True)
+    assert renamer.renaming_map[x1] == renamer.renaming_map[x2] == Variable("var_0", Integer.int32_t(), is_aliased=True)
 
 
 def test_conditional_renaming_keeps_provenance_of_renamed_variable():
@@ -1073,6 +1101,33 @@ def test_minimal_renaming_does_not_mix_a_global_and_an_aliased_variable_with_its
     )
     assert isinstance(renamer.renaming_map[g1], GlobalVariable) and renamer.renaming_map[g1].name == "g"
     assert renamer.renaming_map[local_g].name != "g"
+
+
+def test_minimal_renaming_names_classes_var_i_except_global_and_argument():
+    """The global variable var_0 and the argument a keep their names, no other class gets var_0 (x may share the class of a)."""
+    a0, x1, y2 = Variable("a", Integer.int32_t(), 0), Variable("x", Integer.int32_t(), 1), Variable("y", Integer.int32_t(), 2)
+    g1 = GlobalVariable("var_0", Integer.int32_t(), Constant(0, Integer.int32_t()), ssa_label=1)
+    cfg = ControlFlowGraph()
+    cfg.add_node(
+        BasicBlock(
+            0,
+            [
+                Assignment(x1, BinaryOperation(OperationType.plus, [a0, Constant(1, Integer.int32_t())])),
+                Assignment(g1, x1),
+                Assignment(y2, BinaryOperation(OperationType.plus, [g1, Constant(2, Integer.int32_t())])),
+                Return([BinaryOperation(OperationType.plus, [x1, y2])]),
+            ],
+        )
+    )
+    task = decompiler_task(cfg, SSAOptions.minimization, [Variable("a", Integer.int32_t())])
+
+    renamer = MinimalVariableRenamer(task, InterferenceGraph(cfg, task.function_parameters))
+
+    assert renamer.renaming_map[a0] == Variable("a", Integer.int32_t())
+    assert renamer.renaming_map[g1] == GlobalVariable("var_0", Integer.int32_t(), Constant(0, Integer.int32_t()))
+    assert isinstance(renamer.renaming_map[g1], GlobalVariable)
+    assert "var_0" not in {renamer.renaming_map[x1].name, renamer.renaming_map[y2].name}
+    assert renamer.renaming_map[y2].name == "var_1"
 
 
 def test_simple_renaming_keeps_global_names_and_provenance():

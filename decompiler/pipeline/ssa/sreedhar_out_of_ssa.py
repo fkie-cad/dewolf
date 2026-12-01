@@ -219,8 +219,11 @@ class PhiCongruenceMap:
 
         return master_class
 
-    def generate_renaming_map(self, name_handler: NameHandler, param_entry_vars: Iterable[Variable]) -> Dict[Variable, Variable]:
-        """Create for each class a new variable named after its representative and map every member of the class to it."""
+    def generate_renaming_map(self, param_entry_vars: Iterable[Variable]) -> Dict[Variable, Variable]:
+        """
+        Create for each class a new variable and map every member of the class to it. As in VariableRenamer.rename_classes, a class of
+        global variables keeps their name, the class of a function parameter gets its name, every other class gets the name var_i.
+        """
         groups: Dict[int, Tuple[Optional[Variable], List[Variable]]] = {}
         # The class holding the entry version of a function parameter must carry exactly the parameter's name,
         # otherwise the body reads a different variable than the one declared in the signature.
@@ -236,18 +239,19 @@ class PhiCongruenceMap:
 
             group[1].append(element)
 
-        # A global variable keeps its name, so no other class may get it.
-        for representative, _ in groups.values():
-            if isinstance(representative, GlobalVariable):
-                name_handler.get_name(representative.name)
+        # A global variable and a function parameter keep their name, so no other class may get it.
+        param_entry_vars = set(param_entry_vars)
+        reserved_names = {variable.name for variable in param_entry_vars}
+        reserved_names.update(representative.name for representative, _ in groups.values() if isinstance(representative, GlobalVariable))
 
         renaming_map: Dict[Variable, Variable] = {}
+        counter = 0
         for representative, members in groups.values():
             representative = members[0] if representative is None else representative
-            if isinstance(representative, GlobalVariable):
+            if isinstance(representative, GlobalVariable) or representative in param_entry_vars:
                 group_name = representative.name
             else:
-                group_name = name_handler.get_name(representative.name)
+                group_name, counter = VariableRenamer.numbered_name(counter, reserved_names)
             class_type = VariableRenamer.class_type(self._members_of_the_kind_of(representative, members))
             for variable in members:
                 # The new variable has the kind of the representative (e.g., global), but the tags and provenance of the renamed variable.
@@ -742,7 +746,7 @@ class SreedharOutOfSSA:
 
     def _variable_rename(self) -> None:
         """Rename the variables according to their classes, sequentialize the copies and remove the Phi functions and Relations."""
-        renaming_map = self._phi_congruence_map.generate_renaming_map(self._name_handler, self._func_args.values())
+        renaming_map = self._phi_congruence_map.generate_renaming_map(self._func_args.values())
 
         for block in self._cfg:
             has_branch = bool(block.instructions) and isinstance(block.instructions[-1], GenericBranch)

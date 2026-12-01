@@ -1,7 +1,7 @@
 """Regression tests for the Sreedhar out-of-SSA translation."""
 
 from decompiler.pipeline.ssa.outofssatranslation import OutOfSsaTranslation, SSAOptions
-from decompiler.pipeline.ssa.sreedhar_out_of_ssa import NameHandler, PhiCongruenceClass, PhiCongruenceMap, SreedharOutOfSSA
+from decompiler.pipeline.ssa.sreedhar_out_of_ssa import PhiCongruenceClass, PhiCongruenceMap, SreedharOutOfSSA
 from decompiler.structures.graphs.branches import FalseCase, TrueCase, UnconditionalEdge
 from decompiler.structures.graphs.cfg import BasicBlock, ControlFlowGraph
 from decompiler.structures.pseudo import (
@@ -210,7 +210,36 @@ def test_defined_copy_of_unused_parameter_is_not_the_parameter():
 
     OutOfSsaTranslation().run(task)
 
-    assert [str(instruction) for instruction in block.instructions] == ["v_1 = u + 0x1", "return v_1"]
+    assert [str(instruction) for instruction in block.instructions] == ["var_0 = u + 0x1", "return var_0"]
+
+
+def test_classes_are_named_var_i_except_global_and_parameter():
+    """
+    x#1 = a#0 + 1; var_0#1 = x#1; y#2 = var_0#1 + 2; return x#1 + y#2
+    The global variable var_0 and the parameter a keep their names, every other class gets the name var_i, skipping var_0.
+    """
+    g1 = GlobalVariable("var_0", INT, Constant(0, INT), ssa_label=1)
+    block = BasicBlock(
+        0,
+        [
+            Assignment(_var("x", 1), BinaryOperation(OperationType.plus, [_var("a", 0), Constant(1, INT)])),
+            Assignment(g1, _var("x", 1)),
+            Assignment(_var("y", 2), BinaryOperation(OperationType.plus, [g1, Constant(2, INT)])),
+            Return([BinaryOperation(OperationType.plus, [_var("x", 1), _var("y", 2)])]),
+        ],
+    )
+    cfg = ControlFlowGraph()
+    cfg.add_node(block)
+
+    OutOfSsaTranslation().run(decompiler_task(cfg, SSAOptions.sreedhar, [_var("a", 0)]))
+
+    assert [str(instruction) for instruction in block.instructions] == [
+        "var_1 = a + 0x1",
+        "var_0 = var_1",
+        "var_2 = var_0 + 0x2",
+        "return var_1 + var_2",
+    ]
+    assert isinstance(block.instructions[1].destination, GlobalVariable)
 
 
 def test_unused_parameter_interferes_with_other_parameters():
@@ -246,7 +275,7 @@ def test_renaming_keeps_global_name_and_provenance():
     for variable in (local_g, g1):
         congruence_map.create_class(variable)
 
-    renaming_map = congruence_map.generate_renaming_map(NameHandler(), [])
+    renaming_map = congruence_map.generate_renaming_map([])
 
     assert renaming_map[g1].name == "g"
     assert isinstance(renaming_map[g1], GlobalVariable)
