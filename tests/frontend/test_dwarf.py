@@ -8,7 +8,7 @@ location-list base address.
 import pathlib
 import shutil
 import subprocess
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Dict, Optional
 
 import pytest
@@ -181,11 +181,16 @@ def test_inlined_function_concrete_instance_is_recovered(inline_binary):
 
     if not _has_anonymous_concrete_instance(inline_binary, "helper"):
         pytest.skip("compiler did not emit an anonymous concrete instance of the inlined function")
-    functions = _parse_dwarf(inline_binary)
+    functions = _by_name(_parse_dwarf(inline_binary))
     assert "helper" in functions, "inlined function's out-of-line instance was dropped from the DWARF model"
     variable_names = {variable.name for variable in functions["helper"].variables}
     # Names come from the abstract DIE via abstract_origin; the parameters are the reliable subset.
     assert {"factor", "base"} <= variable_names, f"expected params factor/base among {sorted(variable_names)}"
+
+
+def _by_name(functions):
+    """{name: DwarfFunction} of the parsed {entry address: DwarfFunction} model (tests use unique names)."""
+    return {function.name: function for function in functions.values()}
 
 
 def _function_bodies(path: str):
@@ -219,7 +224,7 @@ def test_location_list_ranges_are_relative_to_cu_base(inline_binary):
     from decompiler.frontend.binaryninja.dwarf import RangedLocation, _parse_dwarf
 
     cu_base, bodies = _function_bodies(inline_binary)
-    functions = _parse_dwarf(inline_binary)
+    functions = _by_name(_parse_dwarf(inline_binary))
     checked = 0
     for name, function in functions.items():
         if name not in bodies or bodies[name][0] == cu_base:
@@ -333,6 +338,15 @@ def _subprogram(*children: _ParamDie) -> _ParamDie:
     return _ParamDie("DW_TAG_subprogram", children=children)
 
 
+def test_locals_of_inlined_functions_are_walked_with_their_block():
+    """Locals of an inlined function live in this function's storage: collected, scoped by the inlined copy."""
+    from decompiler.frontend.binaryninja.dwarf import _walk_locals_with_blocks
+
+    inlined = _ParamDie("DW_TAG_inlined_subroutine", children=(_ParamDie("DW_TAG_variable", "n"),))
+    die = _subprogram(_ParamDie("DW_TAG_variable", "x"), inlined)
+    assert [(child.name, blocks) for child, blocks in _walk_locals_with_blocks(die)] == [("x", ()), ("n", (inlined,))]
+
+
 def test_parameters_in_declaration_order():
     """Only direct formal-parameter children are collected, in order, with their DIE offset; locals are ignored."""
     from decompiler.frontend.binaryninja.dwarf import _parameters
@@ -353,11 +367,11 @@ def test_parameters_keep_unnamed_position_as_none():
     assert _parameters(die) == (SourceVariable("v1", 0x10), None)
 
 
-def _resolver_with(function_name: str, parameters: tuple):
+def _resolver_with(function_start: int, parameters: tuple):
     from decompiler.frontend.binaryninja.dwarf import DwarfFunction, DwarfVariableResolver
 
     resolver = DwarfVariableResolver(None)  # inert: no binary is opened
-    resolver._functions = {function_name: DwarfFunction(0, (), parameters)}
+    resolver._functions = {function_start: DwarfFunction(function_start, (), parameters)}
     return resolver
 
 
@@ -365,20 +379,20 @@ _V1, _V2 = SourceVariable("v1", 0x10), SourceVariable("v2", 0x20)
 
 
 def test_parameter_by_index_returns_positional_parameter():
-    resolver = _resolver_with("f", (_V1, _V2))
-    assert resolver.parameter_by_index("f", 0, 2) == _V1
-    assert resolver.parameter_by_index("f", 1, 2) == _V2
+    resolver = _resolver_with(0, (_V1, _V2))
+    assert resolver.parameter_by_index(0, 0, 2) == _V1
+    assert resolver.parameter_by_index(0, 1, 2) == _V2
 
 
 def test_parameter_by_index_guarded_on_count_mismatch():
     """Differing DWARF/disassembler parameter counts mean the lists may not align, so it never guesses."""
-    resolver = _resolver_with("f", (_V1, _V2))
-    assert resolver.parameter_by_index("f", 0, 3) is None
+    resolver = _resolver_with(0, (_V1, _V2))
+    assert resolver.parameter_by_index(0, 0, 3) is None
 
 
 def test_parameter_by_index_unknown_function_or_out_of_range():
-    resolver = _resolver_with("f", (_V1, _V2))
-    assert resolver.parameter_by_index("missing", 0, 2) is None
+    resolver = _resolver_with(0, (_V1, _V2))
+    assert resolver.parameter_by_index(0x99, 0, 2) is None
 
 
 # --------------------------------------------------------------------------------------------- #
@@ -416,7 +430,7 @@ def test_global_source_zero_bias_when_load_base_matches_image_base():
     """A non-PIE (load address == DWARF image base) has zero bias, so the address is unchanged."""
     resolver = _resolver_with_globals({0x400500: SourceVariable("g", 0x50)}, image_base=0x400000)
     assert resolver.global_source(0x400500, load_base=0x400000) == SourceVariable("g", 0x50)
-    assert resolver.parameter_by_index("f", 5, 2) is None
+    assert resolver.parameter_by_index(0, 5, 2) is None
 
 
 # --------------------------------------------------------------------------------------------- #
@@ -441,7 +455,7 @@ def _shared_slot_resolver(scope_a, scope_b):
     slot = FixedLocation(StackSlot(-0x24))
     a = DwarfVariable("a", slot, tuple(AddressRange(low, high, None) for low, high in scope_a) if scope_a else None, _A.die_offset)
     b = DwarfVariable("b", slot, tuple(AddressRange(low, high, None) for low, high in scope_b) if scope_b else None, _B.die_offset)
-    resolver._functions = {"f": DwarfFunction(0x1000, (a, b))}
+    resolver._functions = {0x1000: DwarfFunction(0x1000, (a, b))}
     return resolver
 
 
@@ -453,27 +467,39 @@ def _stack_provenance(value_address):
 
 def test_shared_slot_is_resolved_by_lexical_scope():
     resolver = _shared_slot_resolver([(0x1010, 0x1020)], [(0x1020, 0x1030)])
-    assert resolver.source(_stack_provenance(0x1018), "f") == _A
-    assert resolver.source(_stack_provenance(0x1028), "f") == _B
+    assert resolver.source(_stack_provenance(0x1018)) == _A
+    assert resolver.source(_stack_provenance(0x1028)) == _B
 
 
 def test_shared_slot_outside_both_scopes_is_unnamed():
     resolver = _shared_slot_resolver([(0x1010, 0x1020)], [(0x1020, 0x1030)])
-    assert resolver.source(_stack_provenance(0x1040), "f") is None
-    assert resolver.sources(_stack_provenance(0x1040), "f") == set()
+    assert resolver.source(_stack_provenance(0x1040)) is None
+    assert resolver.sources(_stack_provenance(0x1040)) == set()
 
 
 def test_shared_slot_without_scopes_is_ambiguous():
     """Both variables match: never pick the first one, give no name."""
     resolver = _shared_slot_resolver(None, None)
-    assert resolver.source(_stack_provenance(0x1018), "f") is None
-    assert resolver.sources(_stack_provenance(0x1018), "f") == {_A, _B}
+    assert resolver.source(_stack_provenance(0x1018)) is None
+    assert resolver.sources(_stack_provenance(0x1018)) == {_A, _B}
+
+
+def test_functions_are_looked_up_by_address_not_name():
+    """Two static functions with the same name in different CUs: each keeps its own variables, PIE bias applied."""
+    from decompiler.frontend.binaryninja.dwarf import DwarfFunction, DwarfVariableResolver
+
+    resolver = DwarfVariableResolver(None)
+    first, second = DwarfFunction(0x1000, (), (_V1,), "helper"), DwarfFunction(0x2000, (), (_V2,), "helper")
+    resolver._functions = {0x1000: first, 0x2000: second}
+    assert resolver.function_at(0x2000) is second
+    assert resolver.function_at(0x402000, load_base=0x400000) is second
+    assert resolver.parameter_by_index(0x401000, 0, 1, load_base=0x400000) == _V1
 
 
 def test_shared_slot_without_address_is_ambiguous():
     """Without a value_address the scopes cannot rule a variable out."""
     resolver = _shared_slot_resolver([(0x1010, 0x1020)], [(0x1020, 0x1030)])
-    assert resolver.source(_stack_provenance(None), "f") is None
+    assert resolver.source(_stack_provenance(None)) is None
 
 
 _SHARED_SLOT_SOURCE = """
@@ -502,7 +528,7 @@ def test_lexical_block_scopes_are_parsed(tmp_path):
         pytest.skip("could not build an ELF sample")
     from decompiler.frontend.binaryninja.dwarf import _parse_dwarf
 
-    variables = {variable.name: variable for variable in _parse_dwarf(str(out))["shared"].variables}
+    variables = {variable.name: variable for variable in _by_name(_parse_dwarf(str(out)))["shared"].variables}
     a, b = variables["a"], variables["b"]
     if a.location != b.location:
         pytest.skip("compiler did not share the slot")
@@ -517,7 +543,7 @@ class _AddressResolver:
     def __init__(self, names_at):
         self._names_at = names_at
 
-    def sources(self, provenance, function_name, register_name=None):
+    def sources(self, provenance, register_name=None, load_base=None):
         return set(self._names_at.get(provenance.value_address, ()))
 
 
@@ -527,8 +553,8 @@ def _dwarf_names(names_at, value_address, uses):
     from decompiler.frontend.binaryninja.handlers.variables import VariableHandler
     from decompiler.structures.pseudo import VariableProvenance
 
-    lifter = SimpleNamespace(dwarf=_AddressResolver(names_at), bv=SimpleNamespace(arch=SimpleNamespace(get_reg_name=str)))
-    return VariableHandler(lifter)._dwarf_sources(VariableProvenance(storage=1, value_address=value_address), "f", uses)
+    lifter = SimpleNamespace(dwarf=_AddressResolver(names_at), bv=SimpleNamespace(arch=SimpleNamespace(get_reg_name=str), start=0))
+    return VariableHandler(lifter)._dwarf_sources(VariableProvenance(storage=1, value_address=value_address), uses)
 
 
 def test_use_addresses_resolve_ambiguity():
@@ -563,15 +589,15 @@ def test_storage_sources_collects_every_variable_in_the_storage_ignoring_address
         DwarfVariable("max", moving, die_offset=2),
         DwarfVariable("local", FixedLocation(StackSlot(-16)), die_offset=3),
     )
-    resolver = _resolver_with("f", ())
-    resolver._functions = {"f": DwarfFunction(0, variables)}
+    resolver = _resolver_with(0, ())
+    resolver._functions = {0: DwarfFunction(0, variables)}
     reg = lambda index: "rdi"
     register = VariableProvenance(source_type="RegisterVariableSourceType", storage=1, value_address=0x1000, function=0)
     stack = VariableProvenance(source_type="StackVariableSourceType", storage=-8, function=0)
-    assert resolver.storage_sources(register, "f", reg) == {SourceVariable("i", 1), SourceVariable("max", 2)}
-    assert resolver.storage_sources(stack, "f", reg) == {SourceVariable("max", 2)}
-    assert resolver.storage_sources(replace_storage(stack, -99), "f", reg) == frozenset()
-    assert resolver.storage_sources(stack, "unknown", reg) == frozenset()
+    assert resolver.storage_sources(register, reg) == {SourceVariable("i", 1), SourceVariable("max", 2)}
+    assert resolver.storage_sources(stack, reg) == {SourceVariable("max", 2)}
+    assert resolver.storage_sources(replace_storage(stack, -99), reg) == frozenset()
+    assert resolver.storage_sources(replace(stack, function=0x99), reg) == frozenset()  # unknown function
 
 
 def replace_storage(provenance, storage):

@@ -181,6 +181,7 @@ class DwarfFunction:
     low_pc: int
     variables: Tuple[DwarfVariable, ...]
     parameters: Tuple[Optional[SourceVariable], ...] = ()  # formal parameters in declaration order (None for any unnamed one)
+    name: Optional[str] = None
 
 
 # Reference attributes carrying the name of a DIE with none of its own: a concrete instance of an
@@ -233,11 +234,15 @@ def _walk_locals(die) -> Iterator:
 
 
 def _walk_locals_with_blocks(die, blocks: Tuple = ()) -> Iterator:
-    """Yield (DIE, enclosing lexical-block DIEs from outermost to innermost) for every variable and parameter."""
+    """Yield (DIE, enclosing block DIEs from outermost to innermost) for every variable and parameter.
+
+    Blocks are lexical blocks and inlined functions: the locals of an inlined function live in this function's
+    storage, within the address ranges of the inlined copy.
+    """
     for child in die.iter_children():
         if child.tag in ("DW_TAG_variable", "DW_TAG_formal_parameter"):
             yield child, blocks
-        elif child.tag == "DW_TAG_lexical_block":
+        elif child.tag in ("DW_TAG_lexical_block", "DW_TAG_inlined_subroutine"):
             yield from _walk_locals_with_blocks(child, blocks + (child,))
 
 
@@ -264,18 +269,20 @@ class _DwarfParser:
         load_vaddrs = [segment["p_vaddr"] for segment in elf.iter_segments() if segment["p_type"] == "PT_LOAD"]
         return min(load_vaddrs) if load_vaddrs else 0
 
-    def parse(self) -> Dict[str, DwarfFunction]:
-        """Parse every named subprogram into a {function_name: DwarfFunction} model."""
-        functions: Dict[str, DwarfFunction] = {}
+    def parse(self) -> Dict[int, DwarfFunction]:
+        """Parse every named subprogram into a {entry address: DwarfFunction} model.
+
+        Keyed by address, not name: two CUs may each have a static function with the same name.
+        """
+        functions: Dict[int, DwarfFunction] = {}
         for compilation_unit in self._dwarf.iter_CUs():
             expr_parser = DWARFExprParser(compilation_unit.structs)
             dwarf_version = compilation_unit["version"]
             loclist_base = self._compilation_unit_base(compilation_unit)
             for die in compilation_unit.iter_DIEs():
-                parsed = self._parse_subprogram(die, expr_parser, dwarf_version, loclist_base)
-                if parsed is not None:
-                    name, function = parsed
-                    functions[name] = function
+                function = self._parse_subprogram(die, expr_parser, dwarf_version, loclist_base)
+                if function is not None:
+                    functions[function.low_pc] = function
         return functions
 
     @staticmethod
@@ -288,8 +295,8 @@ class _DwarfParser:
         low_pc = compilation_unit.get_top_DIE().attributes.get("DW_AT_low_pc")
         return low_pc.value if low_pc is not None else 0
 
-    def _parse_subprogram(self, die, expr_parser, dwarf_version, loclist_base) -> Optional[Tuple[str, DwarfFunction]]:
-        """Parse one DW_TAG_subprogram DIE into (name, DwarfFunction), or None if it is not a named function."""
+    def _parse_subprogram(self, die, expr_parser, dwarf_version, loclist_base) -> Optional[DwarfFunction]:
+        """Parse one DW_TAG_subprogram DIE into a DwarfFunction, or None if it is not a named function."""
         if die.tag != "DW_TAG_subprogram":
             return None
         low_pc = die.attributes.get("DW_AT_low_pc")
@@ -297,7 +304,7 @@ class _DwarfParser:
         if low_pc is None or name is None:
             return None
         variables = tuple(self._parse_locals(die, expr_parser, dwarf_version, loclist_base))
-        return name, DwarfFunction(low_pc.value, variables, _parameters(die))
+        return DwarfFunction(low_pc.value, variables, _parameters(die), name)
 
     def _parse_locals(self, die, expr_parser, dwarf_version, loclist_base) -> Iterator[DwarfVariable]:
         """Yield the named local variables and parameters of a subprogram that have a resolvable location."""
@@ -321,7 +328,7 @@ class _DwarfParser:
         return None
 
     def _block_ranges(self, block, base_address: int) -> Optional[Tuple[AddressRange, ...]]:
-        """The address ranges of a lexical block (DW_AT_low_pc/DW_AT_high_pc or DW_AT_ranges), or None if absent/unreadable."""
+        """The address ranges of a lexical block or inlined function (DW_AT_low_pc/DW_AT_high_pc or DW_AT_ranges), or None if absent/unreadable."""
         attributes = block.attributes
         try:
             if "DW_AT_low_pc" in attributes and "DW_AT_high_pc" in attributes:
@@ -491,7 +498,7 @@ class DwarfVariableResolver:
 
         :param path: filesystem path to the ELF binary, or None to build an inert resolver
         """
-        self._functions: Dict[str, DwarfFunction] = {}
+        self._functions: Dict[int, DwarfFunction] = {}  # {DWARF entry address: function}
         self._globals: Dict[int, SourceVariable] = {}  # {DWARF address: source variable}
         self._image_base: int = 0  # base the DWARF addresses are relative to (see _DwarfParser._elf_image_base)
         if _DWARF_AVAILABLE and path:
@@ -527,21 +534,29 @@ class DwarfVariableResolver:
             address -= load_base - self._image_base
         return self._globals.get(address)
 
-    def source(self, provenance, function_name: str, register_name=None) -> Optional[SourceVariable]:
+    def function_at(self, start: Optional[int], load_base: Optional[int] = None) -> Optional[DwarfFunction]:
+        """The DWARF function at the disassembler's function start, or None; load_base as in global_source."""
+        if start is None:
+            return None
+        if load_base is not None:
+            start -= load_base - self._image_base
+        return self._functions.get(start)
+
+    def source(self, provenance, register_name=None, load_base: Optional[int] = None) -> Optional[SourceVariable]:
         """Return the C source variable matching a lifted variable's provenance, or None if none or several match."""
-        sources = self.sources(provenance, function_name, register_name)
+        sources = self.sources(provenance, register_name, load_base)
         return next(iter(sources)) if len(sources) == 1 else None  # several source variables match: ambiguous, no name
 
-    def sources(self, provenance, function_name: str, register_name=None) -> Set[SourceVariable]:
+    def sources(self, provenance, register_name=None, load_base: Optional[int] = None) -> Set[SourceVariable]:
         """Return all C source variables matching a lifted variable's provenance.
 
         :param provenance: the variable's VariableProvenance (source_type, storage, value_address, function)
-        :param function_name: the (BN) function name the variable belongs to
         :param register_name: callable BN-register-index -> name, for register variables
+        :param load_base: the disassembler's image load address (see global_source)
         """
         if provenance is None or provenance.storage is None:
             return set()
-        function = self._functions.get(function_name)
+        function = self.function_at(provenance.function, load_base)
         if function is None:
             return set()
         lifted = LiftedLocation.from_provenance(provenance, register_name)
@@ -553,11 +568,11 @@ class DwarfVariableResolver:
                 sources.add(variable.source)
         return sources
 
-    def storage_sources(self, provenance, function_name: str, register_name=None) -> FrozenSet[SourceVariable]:
+    def storage_sources(self, provenance, register_name=None, load_base: Optional[int] = None) -> FrozenSet[SourceVariable]:
         """Return all source variables DWARF places in the provenance's storage anywhere in the function (any address or scope)."""
         if provenance is None or provenance.storage is None:
             return frozenset()
-        function = self._functions.get(function_name)
+        function = self.function_at(provenance.function, load_base)
         if function is None:
             return frozenset()
         lifted = LiftedLocation.from_provenance(provenance, register_name)
@@ -565,7 +580,9 @@ class DwarfVariableResolver:
             variable.source for variable in function.variables if any(storage.matches(lifted) for storage in _storages(variable.location))
         )
 
-    def parameter_by_index(self, function_name: str, index: int, parameter_count: int) -> Optional[SourceVariable]:
+    def parameter_by_index(
+        self, function_start: int, index: int, parameter_count: int, load_base: Optional[int] = None
+    ) -> Optional[SourceVariable]:
         """Return the DWARF source variable of the parameter at position `index`, or None.
 
         Names a parameter by its position rather than by a machine location: the disassembler resolves
@@ -573,7 +590,7 @@ class DwarfVariableResolver:
         formal parameters and the index lines up. Returns None unless the DWARF and disassembler
         parameter counts agree (so the lists align) and the position is in range and named.
         """
-        function = self._functions.get(function_name)
+        function = self.function_at(function_start, load_base)
         if function is None or len(function.parameters) != parameter_count:
             return None
         if 0 <= index < len(function.parameters):
@@ -588,8 +605,8 @@ class DwarfVariableResolver:
         return provenance.value_address - (provenance.function - low_pc)  # BN address -> DWARF address
 
 
-def _parse_dwarf(path: str) -> Dict[str, DwarfFunction]:
-    """Open an ELF binary and parse its DWARF into the {function_name: DwarfFunction} model (empty if none)."""
+def _parse_dwarf(path: str) -> Dict[int, DwarfFunction]:
+    """Open an ELF binary and parse its DWARF into the {entry address: DwarfFunction} model (empty if none)."""
     with open(path, "rb") as file_handle:
         elf_file = ELFFile(file_handle)
         if not elf_file.has_dwarf_info():

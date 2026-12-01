@@ -111,10 +111,12 @@ class VariableHandler(Handler):
         )
         uses = self._use_addresses(bnv, ssa_variable, def_address, provenance.value_address)
         source, dwarf_ambiguous = self._resolve_source(provenance, bnv, uses)
-        try:
-            dwarf_storage_names = self._lifter.dwarf.storage_sources(provenance, bnv.function.name, self._lifter.bv.arch.get_reg_name)
-        except Exception:
-            dwarf_storage_names = frozenset()
+        dwarf_storage_names = frozenset()
+        if function is not None:  # no function: no DWARF function to look in
+            try:
+                dwarf_storage_names = self._lifter.dwarf.storage_sources(provenance, self._lifter.bv.arch.get_reg_name, self._lifter.bv.start)
+            except Exception:
+                pass
         return replace(provenance.named(source, ("dwarf",)), dwarf_ambiguous=dwarf_ambiguous, dwarf_storage_names=dwarf_storage_names)
 
     def _value_address(self, def_address: Optional[int], definition) -> Optional[int]:
@@ -197,7 +199,7 @@ class VariableHandler(Handler):
             function = bnv.function
             if function is None:
                 return None, False
-            sources = self._dwarf_sources(provenance, function.name, uses)
+            sources = self._dwarf_sources(provenance, uses)
             if len(sources) == 1:
                 return next(iter(sources)), False
             source = self._parameter_source_by_index(provenance, bnv, function)
@@ -205,7 +207,7 @@ class VariableHandler(Handler):
         except Exception:
             return None, False
 
-    def _dwarf_sources(self, provenance: VariableProvenance, function_name: str, uses: List[int]) -> Set[SourceVariable]:
+    def _dwarf_sources(self, provenance: VariableProvenance, uses: List[int]) -> Set[SourceVariable]:
         """Source variables DWARF places in the storage at value_address and at every use address.
 
         One value, so every address must agree: the result is the intersection of the matches. An address
@@ -214,7 +216,7 @@ class VariableHandler(Handler):
         matches = []
         for address in (provenance.value_address, *uses):
             sources = self._lifter.dwarf.sources(
-                replace(provenance, value_address=address), function_name, self._lifter.bv.arch.get_reg_name
+                replace(provenance, value_address=address), self._lifter.bv.arch.get_reg_name, self._lifter.bv.start
             )
             if sources:
                 matches.append(sources)
@@ -238,7 +240,7 @@ class VariableHandler(Handler):
             # BN equality distinguishes the parameter from later reuses of the same register (which
             # share its storage but are distinct variables), so this fires only for the parameter itself.
             if parameter == bnv:
-                return self._lifter.dwarf.parameter_by_index(function.name, index, len(parameters))
+                return self._lifter.dwarf.parameter_by_index(function.start, index, len(parameters), self._lifter.bv.start)
         return None
 
     def lift_variable_aliased(self, variable: MediumLevelILVarAliased, **kwargs) -> Variable:
