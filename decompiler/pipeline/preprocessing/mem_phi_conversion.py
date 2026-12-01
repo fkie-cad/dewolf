@@ -1,13 +1,12 @@
-from collections import defaultdict
 from itertools import chain
-from typing import Dict, List, Optional, Set, Tuple
+from typing import Dict, List, Set, Tuple
 
 from decompiler.pipeline.stage import PipelineStage
 from decompiler.structures.graphs.cfg import ControlFlowGraph
-from decompiler.structures.pseudo.expressions import GlobalVariable, SourceVariable, Variable, VariableProvenance
+from decompiler.structures.pseudo.expressions import GlobalVariable, Variable, VariableProvenance
 from decompiler.structures.pseudo.instructions import MemPhi, Phi
 from decompiler.task import DecompilerTask
-from decompiler.util.name_inheritance import synthesized_version_provenance
+from decompiler.util.name_inheritance import AliasedVersionProvenances
 
 
 class MemPhiConverter(PipelineStage):
@@ -16,8 +15,7 @@ class MemPhiConverter(PipelineStage):
     def __init__(self):
         self._cfg: ControlFlowGraph
         self._aliased_variables: Set[Variable]
-        self._version_provenances: Dict[Tuple[str, Optional[int]], VariableProvenance] = {}
-        self._source_names: Dict[str, Set[SourceVariable]] = {}
+        self._versions = AliasedVersionProvenances()
         self._lifted_provenances: Dict[Tuple[str, int], VariableProvenance] = {}
 
     def run(self, task: DecompilerTask):
@@ -33,6 +31,7 @@ class MemPhiConverter(PipelineStage):
         self._cfg = task.graph
         self._lifted_provenances = task.source_names.aliased_versions
         self._collect_aliased_variables()
+        task.source_names.conflicts |= self._versions.conflicts
         if self._aliased_variables:
             self._replace_mem_phis_with_phis()
         else:
@@ -50,19 +49,16 @@ class MemPhiConverter(PipelineStage):
         :return aliased_variables: set of aliased variables used in this graph
         """
         self._aliased_variables = set()
-        self._version_provenances = {}
-        source_names: Dict[str, Set[SourceVariable]] = defaultdict(set)
+        aliased_versions = []
         for instruction in self._cfg.instructions:
             for variable in chain(instruction.requirements, instruction.definitions):
                 if not variable.is_aliased:
                     continue
-                if variable.provenance is not None and variable.provenance.source is not None:
-                    source_names[variable.name].add(variable.provenance.source)
-                    self._version_provenances.setdefault((variable.name, variable.ssa_label), variable.provenance)
+                aliased_versions.append(variable)
                 var_copy = variable.copy()
                 var_copy.unsubscript()
                 self._aliased_variables.add(var_copy)
-        self._source_names = source_names
+        self._versions = AliasedVersionProvenances.collect(aliased_versions)
 
     def _replace_mem_phis_with_phis(self) -> None:
         """
@@ -87,13 +83,10 @@ class MemPhiConverter(PipelineStage):
                     break
 
     def _bind_version_provenances(self, phis: List[Phi]) -> None:
-        """Give each phi variable the provenance of its own SSA version (evaluation-only metadata)."""
+        """Give each phi variable the provenance of its own SSA version (metadata only)."""
         for phi in phis:
             for variable in chain([phi.destination], phi.value.operands):
-                key = (variable.name, variable.ssa_label)
-                variable.provenance = synthesized_version_provenance(
-                    key, self._version_provenances, self._lifted_provenances, self._source_names[variable.name], variable.provenance
-                )
+                variable.provenance = self._versions.provenance_of(variable, self._lifted_provenances)
 
     def _remove_all_mem_phis(self) -> None:
         """

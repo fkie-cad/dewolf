@@ -8,7 +8,7 @@ from decompiler.structures.pseudo.instructions import Assignment, Phi, Return
 from decompiler.structures.pseudo.operations import BinaryOperation, OperationType
 from decompiler.structures.pseudo.typing import Integer
 from decompiler.task import DecompilerTask
-from decompiler.util.name_inheritance import synthesized_version_provenance
+from decompiler.util.name_inheritance import AliasedVersionProvenances, synthesized_version_provenance
 
 i32 = Integer.int32_t()
 
@@ -189,6 +189,25 @@ def test_synthesized_version_conflict_is_unnamed_and_drops_foreign_name():
         ("x", 2), {}, {}, {SourceVariable("a"), SourceVariable("b")}, dwarf("a", storage=-36, value_address=0x8)
     )
     assert (provenance.source_name, provenance.name_via, provenance.storage, provenance.value_address) == (None, (), -36, None)
+
+
+def test_aliased_version_with_disagreeing_occurrences_is_a_conflict():
+    """Two occurrences of one aliased version (e.g. different types) name different sources: conflict, not "first wins"."""
+    versions = AliasedVersionProvenances.collect(
+        [var("x", 1, dwarf("a"), is_aliased=True), Variable("x", Integer.char(), ssa_label=1, is_aliased=True, provenance=dwarf("b"))]
+    )
+    assert versions.conflicts == {("x", 1)} and ("x", 1) not in versions.existing
+    provenance = versions.provenance_of(var("x", 1, is_aliased=True), {})
+    assert (provenance.source_name, provenance.name_via) == (None, ())
+
+
+def test_aliased_version_storage_fallback_is_the_smallest_version():
+    """A new version without own provenance takes the storage of the smallest existing version, whatever the set order."""
+    later, smallest = dwarf("a", storage=-8), dwarf("a", storage=-36)
+    versions = AliasedVersionProvenances.collect({var("x", 3, later, is_aliased=True), var("x", 1, smallest, is_aliased=True)})
+    assert versions.storage["x"] is smallest
+    provenance = versions.provenance_of(var("x", 5, is_aliased=True), {})
+    assert (provenance.source_name, provenance.name_via, provenance.storage) == ("a", ("coherence",), -36)
 
 
 def test_coherence_skips_dwarf_ambiguous_version():

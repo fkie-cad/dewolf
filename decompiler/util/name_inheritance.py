@@ -87,10 +87,61 @@ def synthesized_version_provenance(
     if unnamed is not None and unnamed.source_name is not None:
         return unnamed
     if unnamed is None and fallback is not None:  # another version's provenance: keep storage, drop its value_address and name
-        unnamed = replace(fallback.named(None, ()), value_address=None, dwarf_ambiguous=False)
+        unnamed = storage_only(fallback)
     if len(names) == 1 and not (unnamed is not None and (unnamed.dwarf_ambiguous or len(unnamed.dwarf_storage_names) > 1)):
         return provenance_with_source(unnamed, next(iter(names)), ("coherence",))
     return unnamed
+
+
+def storage_only(provenance: VariableProvenance) -> VariableProvenance:
+    """What another version of the same variable tells about this one: the storage, no name and no value_address."""
+    return replace(provenance.named(None, ()), value_address=None, dwarf_ambiguous=False)
+
+
+@dataclass
+class AliasedVersionProvenances:
+    """The provenances of the aliased SSA versions in the cfg, for the versions mem-phi conversion and missing definitions create."""
+
+    existing: Dict[SsaKey, VariableProvenance] = field(default_factory=dict)  # named versions whose occurrences agree on one source
+    sources: DefaultDict[str, Set[SourceVariable]] = field(default_factory=lambda: defaultdict(set))  # per name: sources of its versions
+    storage: Dict[str, VariableProvenance] = field(default_factory=dict)  # per name: provenance of its smallest version
+    conflicts: Set[SsaKey] = field(default_factory=set)  # versions whose occurrences have different sources
+
+    @classmethod
+    def collect(cls, aliased_variables: Iterable[Variable]) -> AliasedVersionProvenances:
+        versions = cls()
+        per_version: DefaultDict[SsaKey, List[VariableProvenance]] = defaultdict(list)
+        # sorted: the storage fallback is the smallest version, not whichever the set yields first
+        for variable in sorted(aliased_variables, key=version_order):
+            if variable.provenance is None:
+                continue
+            per_version[ssa_key(variable)].append(variable.provenance)
+            if variable.provenance.source is not None:
+                versions.sources[variable.name].add(variable.provenance.source)
+            if variable.name not in versions.storage:
+                versions.storage[variable.name] = variable.provenance
+        for key, provenances in per_version.items():
+            named = [provenance for provenance in provenances if provenance.source is not None]
+            if len({provenance.source for provenance in named}) > 1:
+                versions.conflicts.add(key)
+            elif named:
+                versions.existing[key] = named[0]
+        return versions
+
+    def provenance_of(self, variable: Variable, lifted: Dict[SsaKey, VariableProvenance]) -> Optional[VariableProvenance]:
+        """Provenance for a new occurrence of an aliased SSA version, see synthesized_version_provenance."""
+        key = ssa_key(variable)
+        fallback = self.storage.get(variable.name)
+        if key in self.conflicts:  # its occurrences in the cfg disagree: no name
+            if (unnamed := lifted.get(key)) is not None:
+                return unnamed.named(None, ())
+            return storage_only(fallback) if fallback is not None else None
+        return synthesized_version_provenance(key, self.existing, lifted, self.sources.get(variable.name, set()), fallback)
+
+
+def version_order(variable: Variable) -> Tuple[int, str]:
+    """Deterministic order of the versions of a variable: by ssa_label, then type."""
+    return (-1 if variable.ssa_label is None else variable.ssa_label), str(variable.type)
 
 
 def pick_chain(chains: Iterable[Tuple[str, ...]]) -> Tuple[str, ...]:
