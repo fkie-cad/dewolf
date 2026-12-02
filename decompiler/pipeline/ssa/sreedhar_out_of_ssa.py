@@ -127,8 +127,6 @@ class ConstantLifter:
 class PhiCongruenceClass(InsertionOrderedSet[Variable]):
     """A set of variables that are renamed to the same variable, with its representative and kind."""
 
-    __slots__ = ("representative", "kind")
-
     def __init__(
         self,
         iterable: Optional[Iterable[Variable]] = None,
@@ -278,8 +276,6 @@ class PhiCongruenceMap:
 class AssignmentHelper:
     """The assignments of a block: the copies after its Phi functions, its own copies and the copies before its branch."""
 
-    __slots__ = ("after_phis", "block_assigns", "before_branch")
-
     def __init__(self):
         self.after_phis: InsertionOrderedSet[Assignment] = InsertionOrderedSet()
         self.block_assigns: InsertionOrderedSet[Assignment] = InsertionOrderedSet()
@@ -294,8 +290,6 @@ class AssignmentHelper:
 
 class OriginMap:
     """For a Phi function its block and for each of its arguments the blocks it comes from (None for the function entry)."""
-
-    __slots__ = ("destination_block", "argument_origins")
 
     def __init__(self):
         self.destination_block: Optional[BasicBlock] = None
