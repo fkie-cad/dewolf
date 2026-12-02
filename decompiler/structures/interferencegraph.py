@@ -8,7 +8,7 @@ from typing import Iterable, List, Optional, Set, Tuple
 from decompiler.pipeline.commons.livenessanalysis import LivenessAnalysis
 from decompiler.structures.graphs.cfg import BasicBlock, ControlFlowGraph
 from decompiler.structures.pseudo.expressions import Variable
-from decompiler.structures.pseudo.instructions import Instruction, Phi
+from decompiler.structures.pseudo.instructions import Assignment, Instruction, Phi
 from decompiler.util.insertion_ordered_set import InsertionOrderedSet
 from networkx import Graph
 
@@ -64,6 +64,26 @@ class InterferenceGraph(Graph):
                     raise ValueError(f"The given set of variables is not an independent set. At least two variables interfere!")
                 self.add_edge(remaining_variable, neighbor)
             self.remove_node(variable)
+
+    def update_for_instruction_sequence(
+        self, instructions: List[Instruction], live_after: InsertionOrderedSet[Variable]
+    ) -> InsertionOrderedSet[Variable]:
+        """
+        Adds the interferences of a sequence of instructions without branches, given the set of variables that is live after the sequence.
+
+        :param instructions: The instructions whose interferences we add, in program order.
+        :param live_after: The set of variables that is live after the last instruction (it is not modified).
+        :return: The set of variables that is live before the first instruction.
+
+        A copy of the same value does not interfere with it (x = v; y = v: x and v are equal while both are live).
+        """
+        current_live_set = InsertionOrderedSet(live_after)
+        self._create_interference(current_live_set)
+        for index in reversed(range(len(instructions))):
+            current_live_set = self._update_interference_graph_live_set_regarding(
+                instructions[index], current_live_set, _copies_of_value_read_at(instructions, index)
+            )
+        return current_live_set
 
     def _construct_interference_graph(self, cfg: ControlFlowGraph, function_parameters: Optional[List[Variable]] = None) -> None:
         """
@@ -134,7 +154,7 @@ class InterferenceGraph(Graph):
             self.add_edge(new_var, current_var)
 
     def _update_interference_graph_live_set_regarding(
-        self, instruction: Instruction, current_live_set: InsertionOrderedSet[Variable]
+        self, instruction: Instruction, current_live_set: InsertionOrderedSet[Variable], same_value: Set[Variable] = frozenset()
     ) -> InsertionOrderedSet[Variable]:
         """
         This functions computes the set of variables that is live before instruction 'instruction' and adds an edge between all these
@@ -145,6 +165,7 @@ class InterferenceGraph(Graph):
 
         :param instruction: The instruction we consider.
         :param current_live_set: the set of variables that is live after instruction 'instruction'
+        :param same_value: Live variables that hold the value the instruction reads, so they do not interfere with the read variables.
         :return: The set of variables that are live before instruction 'instruction'
         """
         new_variables = InsertionOrderedSet(instruction.requirements) - current_live_set
@@ -153,6 +174,23 @@ class InterferenceGraph(Graph):
             self._interference_graph_add_edges(unused_variables, current_live_set)
         current_live_set -= removed_variables
         if new_variables:
-            self._interference_graph_add_edges(new_variables, current_live_set)
+            self._interference_graph_add_edges(new_variables, current_live_set - same_value)
         current_live_set.update(new_variables)
         return current_live_set
+
+
+def _copies_of_value_read_at(instructions: List[Instruction], index: int) -> Set[Variable]:
+    """
+    Returns the destinations of the copies 'x = v' before instructions[index] that still hold the value of v, if instructions[index] is a
+    copy 'y = v', i.e., v is not redefined between 'x = v' and 'y = v'.
+    """
+    instruction = instructions[index]
+    if not isinstance(instruction, Assignment) or not isinstance(value := instruction.value, Variable):
+        return set()
+    same_value = set()
+    for earlier in instructions[:index]:
+        if value in earlier.definitions:
+            same_value.clear()
+        if isinstance(earlier, Assignment) and earlier.value == value:
+            same_value.add(earlier.destination)
+    return same_value
