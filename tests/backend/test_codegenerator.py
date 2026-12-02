@@ -31,7 +31,7 @@ from decompiler.structures.pseudo.operations import (
     OperationType,
     UnaryOperation,
 )
-from decompiler.structures.pseudo.typing import CustomType, Float, Integer, Pointer, Type, UnknownType
+from decompiler.structures.pseudo.typing import ArrayType, CustomType, Float, Integer, Pointer, Type, UnknownType
 from decompiler.task import DecompilerTask
 from decompiler.util.options import Options
 
@@ -1276,6 +1276,17 @@ class TestExpression:
     )
     def test_escaped_string_constant(self, expr, expected):
         assert self._visit_code(expr) == expected
+
+    @pytest.mark.parametrize(
+        "expr, expected",
+        [
+            (Constant([1, 2, 3], ArrayType(Integer.int32_t(), 3)), "1, 2, 3"),
+            (Constant(57, ArrayType(Integer.int32_t(), 16)), "0x39"),
+        ],
+    )
+    def test_array_constant(self, expr, expected):
+        """Only a list value is printed as array literal; a scalar value of array type must not be iterated."""
+        assert CExpressionGenerator().visit(expr) == expected
 
 
 class TestLocalDeclarationGenerator:

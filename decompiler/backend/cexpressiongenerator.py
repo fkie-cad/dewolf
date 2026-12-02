@@ -241,7 +241,7 @@ class CExpressionGenerator(DataflowObjectVisitorInterface):
                 case bytes():
                     val = "".join("\\x{:02x}".format(x) for x in expr.value)
                     return f'"{val}"' if len(val) <= MAX_GLOBAL_INIT_LENGTH else f'"{val[:MAX_GLOBAL_INIT_LENGTH]}..."'
-        if isinstance(expr.type, ArrayType):
+        if isinstance(expr.type, ArrayType) and isinstance(expr.value, list):
             match expr.type.type:
                 case CustomType(text="wchar16") | CustomType(text="wchar32"):
                     val = "".join(expr.value).translate(self.ESCAPE_TABLE)

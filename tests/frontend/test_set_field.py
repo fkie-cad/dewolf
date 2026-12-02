@@ -10,7 +10,7 @@ from unittest.mock import MagicMock
 
 import binaryninja
 from decompiler.frontend.binaryninja.handlers.assignments import AssignmentHandler
-from decompiler.structures.pseudo import Constant, Integer, Variable
+from decompiler.structures.pseudo import ArrayType, BinaryOperation, Constant, Integer, OperationType, Pointer, UnaryOperation, Variable
 from decompiler.structures.pseudo.complextypes import ComplexTypeMember, Struct
 from decompiler.structures.pseudo.operations import MemberAccess
 
@@ -35,3 +35,53 @@ def test_struct_field_write_modifies_the_previous_version():
     assert assignment.destination.writes_memory == 34
     assert assignment.requirements == [a33]
     assert assignment.definitions == []
+
+
+def _lift_array_element_write(offset: int):
+    """Lift BN `out[offset / 4] @ mem#1 -> mem#2 = 0x25` into the aliased local array `int out[16]`."""
+    array_type = ArrayType(Integer.int32_t(), 16)
+    out1 = Variable("out", array_type, ssa_label=1, is_aliased=True)
+    out2 = Variable("out", array_type, ssa_label=2, is_aliased=True)
+    value = Constant(0x25, Integer.int32_t())
+
+    instruction = MagicMock(offset=offset)
+    instruction.dest.version = 2
+    instruction.function.view.address_size = 8
+    lifted = {
+        id(instruction.dest.type): array_type,
+        id(instruction.prev): out1,
+        id(instruction.dest): out2,
+        id(instruction.src): value,
+        id(instruction.src.expr_type): Integer.int32_t(),
+    }
+    handler = MagicMock(BYTE_SIZE=8)
+    handler._lift_array_element_destination.side_effect = lambda assignment: AssignmentHandler._lift_array_element_destination(
+        handler, assignment
+    )
+    handler._lifter.lift.side_effect = lambda obj, **kwargs: lifted[id(obj)]
+    return AssignmentHandler.lift_set_field(handler, instruction, is_aliased=True), out1, value
+
+
+def test_array_element_write_is_lifted_as_store_at_offset():
+    assignment, out1, value = _lift_array_element_write(offset=4)
+
+    address = UnaryOperation(OperationType.address, [out1], vartype=Pointer(Integer.int32_t(), 64))
+    expected = UnaryOperation(
+        OperationType.dereference,
+        [BinaryOperation(OperationType.plus, [address, Constant(4, Integer.int64_t())], vartype=address.type)],
+        vartype=Integer.int32_t(),
+        writes_memory=2,
+    )
+    assert assignment.destination == expected
+    assert assignment.destination.writes_memory == 2
+    assert assignment.value == value
+    assert assignment.requirements == [out1]
+    assert assignment.definitions == []
+
+
+def test_array_element_write_at_offset_zero_is_lifted_as_store():
+    assignment, out1, value = _lift_array_element_write(offset=0)
+
+    address = UnaryOperation(OperationType.address, [out1], vartype=Pointer(Integer.int32_t(), 64))
+    assert assignment.destination == UnaryOperation(OperationType.dereference, [address], vartype=Integer.int32_t(), writes_memory=2)
+    assert assignment.value == value
