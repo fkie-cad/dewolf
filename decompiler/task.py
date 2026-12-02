@@ -10,6 +10,7 @@ from decompiler.structures.pseudo import Integer
 from decompiler.structures.pseudo.complextypes import ComplexTypeMap
 from decompiler.structures.pseudo.expressions import Variable
 from decompiler.structures.pseudo.typing import Type
+from decompiler.util.name_inheritance import SourceNameState
 from decompiler.util.options import Options
 
 
@@ -28,6 +29,7 @@ class DecompilerTask:
     function_parameters: List[Variable] = field(default_factory=list)
     function_parameter_locations: List[str | None] = field(default_factory=list)
     complex_types: ComplexTypeMap = field(default_factory=ComplexTypeMap)
+    source_names: SourceNameState = field(default_factory=SourceNameState, repr=False)  # metadata only, see README_DWARF.md
 
     _failure_origin: str | None = field(default=None, init=False)
 

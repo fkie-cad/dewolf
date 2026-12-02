@@ -31,8 +31,8 @@ from __future__ import annotations
 
 import json
 from abc import ABC, abstractmethod
-from dataclasses import dataclass
-from typing import TYPE_CHECKING, Generic, Iterator, List, Optional, Tuple, TypeVar, Union, final
+from dataclasses import dataclass, replace
+from typing import TYPE_CHECKING, FrozenSet, Generic, Iterator, List, NamedTuple, Optional, Tuple, TypeVar, Union, final
 
 from ...util.insertion_ordered_set import InsertionOrderedSet
 from .complextypes import Enum
@@ -53,17 +53,46 @@ class Tag:
     data: str
 
 
+class SourceVariable(NamedTuple):
+    """A C source variable: its name and its DWARF DIE offset, which tells same-named source variables apart (None if unknown)."""
+
+    name: str
+    die_offset: Optional[int] = None
+
+
 @dataclass(frozen=True)
 class VariableProvenance:
     """
-    Where a Variable came from in the analysed binary: its storage location (source_type + storage).
-
-    Stamped at lift time. This is metadata only: it is NOT part of Variable identity (see __eq__/__hash__) and is NOT rendered in output.
+    Where a Variable came from in the binary. Metadata only: not part of identity, not printed.
     Frozen, so copies of a variable can share it; use dataclasses.replace to derive a changed one.
     """
 
     source_type: Optional[str] = None  # BN Variable.source_type.name, e.g. 'StackVariableSourceType'
     storage: Optional[int] = None  # stack: signed offset rel. SP-at-entry; register: BN register index
+    value_address: Optional[int] = None  # first address where the value is live (DWARF lookup address)
+    function: Optional[int] = None  # BN function start address
+    has_real_def: bool = False  # False for version-0 / parameters (no variable or memory definition)
+    source_name: Optional[str] = None  # matched C source-variable name from DWARF (None if unknown)
+    source_id: Optional[int] = None  # DIE offset of that source variable: tells same-named source variables apart
+    name_via: Tuple[str, ...] = ()  # how source_name was obtained, e.g. ("dwarf", "cse")
+    dwarf_ambiguous: bool = False  # several DWARF variables matched: no name may be inferred for it
+    dwarf_storage_names: FrozenSet[SourceVariable] = frozenset()  # source variables DWARF places in this storage anywhere in the function
+
+    @property
+    def source(self) -> Optional[SourceVariable]:
+        """The matched source variable (name and DIE offset), or None if unnamed."""
+        return None if self.source_name is None else SourceVariable(self.source_name, self.source_id)
+
+    def named(self, source: Optional[SourceVariable], name_via: Tuple[str, ...]) -> VariableProvenance:
+        """A copy that names the given source variable (None: unnamed), obtained via name_via."""
+        if source is None:
+            return replace(self, source_name=None, source_id=None, name_via=())
+        return replace(self, source_name=source.name, source_id=source.die_offset, name_via=name_via)
+
+    @classmethod
+    def of_source(cls, source: SourceVariable, name_via: Tuple[str, ...]) -> VariableProvenance:
+        """A provenance that only names the given source variable (no location fields)."""
+        return cls(source_name=source.name, source_id=source.die_offset, name_via=name_via)
 
 
 class DataflowObject(ABC):

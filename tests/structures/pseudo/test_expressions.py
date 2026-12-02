@@ -11,6 +11,7 @@ from decompiler.structures.pseudo.expressions import (
     ImportedFunctionSymbol,
     NotUseableConstant,
     RegisterPair,
+    SourceVariable,
     Symbol,
     Variable,
     VariableProvenance,
@@ -83,6 +84,31 @@ class TestVariable:
         assert list(Variable("v", no_type, 0)) == []
         assert list(Variable("x", i32, 5, is_aliased=True)) == []
 
+    def test_provenance_defaults_to_none(self):
+        """A variable with no provenance stamped must expose provenance is None (honest 'no provenance')."""
+        assert Variable("v", i32, 0).provenance is None
+
+    def test_provenance_not_part_of_identity(self):
+        """Provenance must NOT participate in equality/hash (Variable identity is name/label/type/aliased)."""
+        provenance = VariableProvenance(source_type="StackVariableSourceType", storage=-24, value_address=0x1151, has_real_def=True)
+        with_provenance = Variable("v", i32, 0, provenance=provenance)
+        without_provenance = Variable("v", i32, 0)
+        other_provenance = Variable("v", i32, 0, provenance=VariableProvenance(storage=-999))
+        assert with_provenance == without_provenance == other_provenance
+        assert hash(with_provenance) == hash(without_provenance) == hash(other_provenance)
+        # networkx / renaming maps rely on this: equal-but-differently-stamped vars collapse in a set.
+        assert len({with_provenance, without_provenance, other_provenance}) == 1
+
+    def test_copy_carries_provenance(self):
+        """copy() must carry provenance over (this is the key pipeline propagation point)."""
+        provenance = VariableProvenance(source_type="StackVariableSourceType", storage=-24, function=0x1129)
+        original = Variable("v", i32, 0, provenance=provenance)
+        assert original.copy().provenance is provenance
+        assert Variable("v", i32, 0).copy().provenance is None
+        # an explicit provenance override wins
+        replaced = VariableProvenance(storage=-8)
+        assert original.copy(provenance=replaced).provenance is replaced
+
 
 class TestVariableProvenance:
     provenance = VariableProvenance(source_type="StackVariableSourceType", storage=-8)
@@ -104,6 +130,17 @@ class TestVariableProvenance:
     def test_global_variable_copy_keeps_provenance(self):
         variable = GlobalVariable("g", i32, Constant(0, i32), ssa_label=1, provenance=self.provenance)
         assert variable.copy().provenance == self.provenance
+
+    def test_source_is_name_and_die_offset(self):
+        assert VariableProvenance().source is None
+        assert VariableProvenance(source_name="i", source_id=0x10).source == SourceVariable("i", 0x10)
+        assert SourceVariable("i", 0x10) != SourceVariable("i", 0x20)
+
+    def test_named_sets_and_clears_the_source(self):
+        named = VariableProvenance(storage=-8).named(SourceVariable("i", 0x10), ("dwarf",))
+        assert (named.source_name, named.source_id, named.name_via, named.storage) == ("i", 0x10, ("dwarf",), -8)
+        unnamed = named.named(None, ("dwarf",))
+        assert (unnamed.source_name, unnamed.source_id, unnamed.name_via, unnamed.storage) == (None, None, (), -8)
 
     def test_frozen(self):
         with pytest.raises(dataclasses.FrozenInstanceError):
@@ -138,6 +175,12 @@ class TestGlobalVariable:
         assert copy.ssa_label == 4
         assert copy.initial_value == original.initial_value == Constant(42)
         assert copy.is_aliased and original.is_aliased
+
+    def test_copy_carries_provenance(self):
+        provenance = VariableProvenance(source_type="StackVariableSourceType", storage=-24)
+        original = GlobalVariable("var_1", Integer.char(), ssa_label=3, initial_value=Constant(42), provenance=provenance)
+        assert original.provenance is provenance
+        assert original.copy().provenance is provenance
 
     def test_initial_value_is_copied_correctly(self):
         g1 = GlobalVariable("g1", Integer.char(), ssa_label=3, initial_value=Constant(42))

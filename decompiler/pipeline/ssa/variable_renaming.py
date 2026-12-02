@@ -128,6 +128,7 @@ class VariableRenamer:
         if variable not in self.renaming_map:
             return
         replacement_variable = self.renaming_map[variable].copy()
+        replacement_variable.provenance = variable.provenance  # the renamed SSA variable's, not the class representative's
         if variable.ssa_label is not None:
             replacement_variable.ssa_name = variable.copy()
         instruction.substitute(variable, replacement_variable)

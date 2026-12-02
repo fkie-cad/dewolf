@@ -10,6 +10,7 @@ from .expressions import (
     IntrinsicSymbol,
     NotUseableConstant,
     RegisterPair,
+    SourceVariable,
     Symbol,
     Tag,
     UnknownExpression,

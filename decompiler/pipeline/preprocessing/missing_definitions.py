@@ -7,11 +7,12 @@ from typing import DefaultDict, Dict, List, Optional, Set, Tuple, Union
 from decompiler.pipeline.stage import PipelineStage
 from decompiler.structures.graphs.cfg import BasicBlock, ControlFlowGraph
 from decompiler.structures.pointers import Pointers
-from decompiler.structures.pseudo.expressions import GlobalVariable, Variable
+from decompiler.structures.pseudo.expressions import GlobalVariable, Variable, VariableProvenance
 from decompiler.structures.pseudo.instructions import Assignment, Instruction, Phi, Relation
 from decompiler.structures.pseudo.operations import Call, ListOperation, OperationType, UnaryOperation
 from decompiler.task import DecompilerTask
 from decompiler.util.insertion_ordered_set import InsertionOrderedSet
+from decompiler.util.name_inheritance import AliasedVersionProvenances
 from networkx import DiGraph
 
 from .util import _init_basicblocks_of_definition, _init_basicblocks_usages_variable, _init_maps
@@ -107,8 +108,10 @@ class InsertMissingDefinitions(PipelineStage):
     def run(self, task: DecompilerTask):
         """Insert all missing definitions."""
         self._setup(task.graph)
+        self._lifted_provenances = task.source_names.aliased_versions
         self._check_ssa_label_for_all_variables()
         self.insert_missing_definitions()
+        task.source_names.conflicts |= self._versions.conflicts
         self._check_entry_value_of_function_parameters(task.function_parameters)
 
     def _setup(self, cfg: ControlFlowGraph):
@@ -120,6 +123,9 @@ class InsertMissingDefinitions(PipelineStage):
         self._node_of_memory_version: Dict[int, Tuple[BasicBlock, Assignment]] = self._compute_node_of_memory_version()
         self._dominator_tree: DiGraph = self.cfg.dominator_tree
         self._pointers_info: Optional[Pointers] = Pointers().from_cfg(self.cfg)
+        # provenance bookkeeping (metadata only, never read by the algorithm), filled in _get_undefined_variables
+        self._versions = AliasedVersionProvenances()
+        self._lifted_provenances: Dict[Tuple[str, int], VariableProvenance] = {}
 
     def _check_entry_value_of_function_parameters(self, function_parameters: List[Variable]):
         """
@@ -168,10 +174,14 @@ class InsertMissingDefinitions(PipelineStage):
         all_variables = self._use_map.used_variables | self._def_map.defined_variables
         aliased_variables = {variable for variable in all_variables if variable.is_aliased}
 
+        self._versions = AliasedVersionProvenances.collect(aliased_variables)
+
         for memory_version in self._node_of_memory_version.keys():
             for variable in aliased_variables:
                 aliased_variable = variable.copy(ssa_label=memory_version)
                 if aliased_variable not in all_variables:
+                    # own provenance for the new version (set afterwards: copy() treats provenance=None as "keep")
+                    aliased_variable.provenance = self._versions.provenance_of(aliased_variable, self._lifted_provenances)
                     undefined_variables.add(aliased_variable)
         return undefined_variables
 
@@ -203,6 +213,8 @@ class InsertMissingDefinitions(PipelineStage):
         position_insert_definition = self._find_position_to_insert_aliased_definition(basicblock_for_definition, memory_instruction)
         ssa_label_rhs_variable = self._get_ssa_label_of_rhs_variable(basicblock_for_definition, prev_ssa_labels)
         rhs_variable = variable.copy(ssa_label=ssa_label_rhs_variable, is_aliased=True)
+        # rhs is a different SSA version than `variable`: give it its own provenance, not variable's
+        rhs_variable.provenance = self._versions.provenance_of(rhs_variable, self._lifted_provenances)
 
         if self._memory_instruction_changes_variable(memory_instruction, rhs_variable):
             definition = Relation(variable, rhs_variable)
