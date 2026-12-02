@@ -7,6 +7,7 @@ from typing import DefaultDict, Dict, Iterator, List, Optional, Set, Tuple, Unio
 
 from decompiler.pipeline.stage import PipelineStage
 from decompiler.structures.pseudo.expressions import Constant, DataflowObject, Expression, Variable
+from decompiler.structures.pseudo.instructions import Assignment
 from decompiler.structures.pseudo.operations import ArrayInfo, BinaryOperation, OperationType, UnaryOperation
 from decompiler.structures.pseudo.typing import ArrayType, CustomType, Integer, Pointer, UnknownType
 from decompiler.task import DecompilerTask
@@ -40,6 +41,7 @@ class Candidate:
     dereference: Expression
     array_base: Variable
     array_index: Union[int, Variable]
+    offset_definition: Optional[Assignment] = None
 
 
 class ArrayAccessDetection(PipelineStage):
@@ -79,6 +81,8 @@ class ArrayAccessDetection(PipelineStage):
         """
         self._candidates: DefaultDict[Variable[Pointer], List[Candidate]]
         self._candidate_offset_classes: Dict[Variable, OffsetInfo]
+        self._definitions: Dict[Variable, Assignment]
+        self._propagated_definitions: Dict[Variable, Assignment]
 
     def run(self, task: DecompilerTask) -> None:
         """
@@ -93,10 +97,17 @@ class ArrayAccessDetection(PipelineStage):
             return
         self._candidates = defaultdict(list)
         self._candidate_offset_classes = defaultdict(OffsetInfo)
+        self._propagated_definitions = dict()
+        self._definitions = {
+            instr.destination: instr
+            for instr in task.graph.instructions
+            if isinstance(instr, Assignment) and isinstance(instr.destination, Variable) and not instr.destination.is_aliased
+        }
         for instr in task.graph.instructions:
             for dereference in self._find_dereference_subexpressions(instr):
                 self._add_possible_array_element_access_candidates(dereference)
         self._mark_candidates_as_array_element_accesses()
+        self._remove_unused_propagated_definitions(task)
 
     def _add_possible_array_element_access_candidates(self, candidate: UnaryOperation) -> None:
         """
@@ -112,10 +123,38 @@ class ArrayAccessDetection(PipelineStage):
         elif self._is_addition(operand):
             base, offset = self._get_base_and_offset(operand)
             if base and offset:
-                if (offset_details := self._parse_offset(offset)) is not None:
+                offset_definition = self._get_scaled_index_definition(base, offset)
+                if (offset_details := self._parse_offset(offset_definition.value if offset_definition else offset)) is not None:
                     offset_class, index, element_size = offset_details
-                    self._candidates[base].append(Candidate(candidate, array_index=index, array_base=base))
+                    self._candidates[base].append(
+                        Candidate(candidate, array_index=index, array_base=base, offset_definition=offset_definition)
+                    )
                     self._update_candidate_offsets(base, offset_class, element_size)
+
+    def _get_scaled_index_definition(self, base: Variable, offset: Expression) -> Optional[Assignment]:
+        """
+        Return the definition of the offset variable if it scales an index by the known element size of base,
+        e.g. c1 = (long)i << 2 for *(base + c1) with int* base (common subexpression elimination may extract the scaling).
+        The definition is only used if it can be propagated into the access, i.e., it only reads a non-aliased variable.
+        """
+        if not isinstance(offset, Variable) or isinstance(offset.type, Pointer) or not self._get_array_type_size(base):
+            return None
+        if (definition := self._definitions.get(offset)) is None:
+            return None
+        offset_details = self._parse_offset(definition.value)
+        if offset_details is None or offset_details[0] != "mul" or any(variable.is_aliased for variable in definition.requirements):
+            return None
+        return definition
+
+    def _remove_unused_propagated_definitions(self, task: DecompilerTask) -> None:
+        """Remove definitions of scaled offsets that were propagated into all their array element accesses."""
+        required_variables = {variable for instruction in task.graph.instructions for variable in instruction.requirements}
+        for variable, definition in self._propagated_definitions.items():
+            if variable in required_variables:
+                continue
+            for basic_block in task.graph:
+                if definition in basic_block:
+                    basic_block.remove_instruction(definition)
 
     def _mark_candidates_as_array_element_accesses(self) -> None:
         """Iterates over array candidates and if consistency check is successful, set corresponding attributes in unary operation"""
@@ -186,6 +225,9 @@ class ArrayAccessDetection(PipelineStage):
                 index = int(index / element_size)
             if available_array_type_size:
                 confidence = True
+            if definition := candidate.offset_definition:
+                candidate.dereference.substitute(definition.destination, definition.value.copy())
+                self._propagated_definitions[definition.destination] = definition
             array_info = ArrayInfo(base_variable, index, confidence)
             candidate.dereference.array_info = array_info
 

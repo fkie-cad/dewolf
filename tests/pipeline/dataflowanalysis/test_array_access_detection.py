@@ -2123,3 +2123,70 @@ def test_local_array_offset_not_multiple_of_element_size():
     run_array_access_detection(cfg)
 
     assert store.destination.array_info is None
+
+
+def _scaled_index_cfg(base_address, shift: int) -> tuple[ControlFlowGraph, Assignment, Assignment]:
+    """
+    c1#0 = (long) i#1 << shift
+    x#1 = *(base_address + c1#0)
+    """
+    index = Variable("i", Integer.int32_t(), ssa_label=1)
+    scaled_index = Variable("c1", Integer.int64_t(), ssa_label=0)
+    definition = Assignment(
+        scaled_index,
+        BinaryOperation(
+            OperationType.left_shift,
+            [UnaryOperation(OperationType.cast, [index], Integer.int64_t()), Constant(shift, Integer.int8_t())],
+            Integer.int64_t(),
+        ),
+    )
+    read = Assignment(
+        Variable("x", Integer.int32_t(), ssa_label=1),
+        UnaryOperation(
+            OperationType.dereference,
+            [BinaryOperation(OperationType.plus, [base_address, scaled_index.copy()], Pointer(Integer.int32_t(), 64))],
+            Integer.int32_t(),
+        ),
+    )
+    cfg = ControlFlowGraph()
+    cfg.add_node(BasicBlock(0, [definition, read]))
+    return cfg, definition, read
+
+
+def test_scaled_index_variable_pointer_base():
+    """
+    The scaling of the index was extracted by common subexpression elimination; it is propagated into the access:
+    c1#0 = (long) i#1 << 2; x#1 = *(statemt#0 + c1#0)   ->   x#1 = statemt#0[i#1]
+    """
+    statemt = Variable("statemt", Pointer(Integer.int32_t(), 64), ssa_label=0)
+    cfg, definition, read = _scaled_index_cfg(statemt, 2)
+
+    run_array_access_detection(cfg)
+
+    assert read.value.array_info == ArrayInfo(statemt, Variable("i", Integer.int32_t(), ssa_label=1), True)
+    assert read.value.operand.right == definition.value
+    assert definition not in cfg.instructions
+
+
+def test_scaled_index_variable_local_array_base():
+    """c1#0 = (long) i#1 << 2; x#1 = *(&arr#0 + c1#0) for int arr[16]   ->   x#1 = arr#0[i#1]"""
+    arr = Variable("arr", ArrayType(Integer.int32_t(), 16), ssa_label=0, is_aliased=True)
+    cfg, definition, read = _scaled_index_cfg(UnaryOperation(OperationType.address, [arr], Pointer(Integer.int32_t(), 64)), 2)
+
+    run_array_access_detection(cfg)
+
+    assert read.value.array_info == ArrayInfo(arr, Variable("i", Integer.int32_t(), ssa_label=1), True)
+    assert read.value.operand.right == definition.value
+    assert definition not in cfg.instructions
+
+
+def test_scaled_index_variable_wrong_scale():
+    """c1#0 = (long) i#1 << 1 does not scale by the size of int, so *(statemt#0 + c1#0) is no array element access and stays as is."""
+    statemt = Variable("statemt", Pointer(Integer.int32_t(), 64), ssa_label=0)
+    cfg, definition, read = _scaled_index_cfg(statemt, 1)
+
+    run_array_access_detection(cfg)
+
+    assert read.value.array_info is None
+    assert read.value.operand.right == Variable("c1", Integer.int64_t(), ssa_label=0)
+    assert definition in cfg.instructions
