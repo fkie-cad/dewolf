@@ -171,6 +171,7 @@ class BinaryninjaFrontend(Frontend):
     def _create_lifter_parser(self, options: Options) -> tuple[BinaryninjaLifter, BinaryninjaParser]:
         report_threshold = options.getint("lifter.report_threshold", fallback=3)
         no_masks = options.getboolean("lifter.no_bit_masks", fallback=True)
-        lifter = BinaryninjaLifter(no_masks, bv=self._bv)
+        dwarf_source_names = options.getboolean("binaryninja.dwarf_source_names", fallback=False)
+        lifter = BinaryninjaLifter(no_masks, bv=self._bv, dwarf_source_names=dwarf_source_names)
         parser = BinaryninjaParser(lifter, report_threshold)
         return lifter, parser

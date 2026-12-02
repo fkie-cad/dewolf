@@ -15,14 +15,15 @@ from .handlers import HANDLERS
 class BinaryninjaLifter(ObserverLifter):
     """Lifter converting Binaryninja.mediumlevelil expressions to pseudo expressions."""
 
-    def __init__(self, no_bit_masks: bool = True, bv: BinaryView = None):
+    def __init__(self, no_bit_masks: bool = True, bv: BinaryView = None, dwarf_source_names: bool = False):
         self.no_bit_masks = no_bit_masks
         self.bv: BinaryView = bv
         self.complex_types: ComplexTypeMap = ComplexTypeMap()
         self.unique_name_provider: UniqueNameProvider = UniqueNameProvider()
         # Resolves the C source-variable name for lifted variables from DWARF (if present);
-        # inert when the binary has no debug info or pyelftools is unavailable.
-        self.dwarf: DwarfVariableResolver = DwarfVariableResolver.for_path(bv.file.filename if bv is not None else None)
+        # inert unless dwarf_source_names is set, the binary has debug info and pyelftools is available.
+        path = bv.file.filename if bv is not None and dwarf_source_names else None
+        self.dwarf: DwarfVariableResolver = DwarfVariableResolver.for_path(path)
         for handler in HANDLERS:
             handler(self).register()
 

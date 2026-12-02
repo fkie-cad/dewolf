@@ -79,8 +79,9 @@ Not named:
 
 ## 2. Tools
 
-### Turn DWARF off
+### Turn DWARF on and off
 - **Binary Ninja's own DWARF import** (affects BN's analysis): `python decompile.py BINARY --no-use-debug-info`
   (sets `analysis.debugInfo.internal`). In the GUI: Settings → `analysis.debugInfo.internal`.
-- **dewolf's DWARF matching** reads DWARF itself with pyelftools, independently of Binary Ninja. It always runs
-  when the binary has DWARF and cannot be turned off; the names are metadata only and do not change the output.
+- **dewolf's DWARF matching** reads DWARF itself with pyelftools, independently of Binary Ninja. It is off by
+  default; turn it on with `--dwarf-source-names` (option `binaryninja.dwarf_source_names`). The names are
+  metadata only and do not change the output.

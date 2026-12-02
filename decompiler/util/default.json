@@ -655,6 +655,16 @@
                 "argument_name": "--use-debug-info"
             },
             {
+                "dest": "binaryninja.dwarf_source_names",
+                "default": false,
+                "title": "Read DWARF source names",
+                "type": "boolean",
+                "description": "Read the DWARF of the binary with pyelftools and record the source variable of each variable (Variable.provenance). Metadata only, never changes the output; used for evaluation.",
+                "is_hidden_from_gui": true,
+                "is_hidden_from_cli": false,
+                "argument_name": "--dwarf-source-names"
+            },
+            {
                 "dest": "lifter.report_threshold",
                 "default": 5,
                 "title": "Lifter report threshold",
