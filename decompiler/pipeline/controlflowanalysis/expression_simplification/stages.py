@@ -1,6 +1,6 @@
 import logging
-from typing import Optional
 from abc import ABC, abstractmethod
+from typing import Optional
 
 from decompiler.backend.cexpressiongenerator import CExpressionGenerator
 from decompiler.pipeline.controlflowanalysis.expression_simplification.rules.collapse_add_neg import CollapseAddNeg

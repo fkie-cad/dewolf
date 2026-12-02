@@ -12,7 +12,6 @@ from dataclasses import dataclass, field, replace
 from typing import Dict, Optional
 
 import pytest
-
 from decompiler.frontend.binaryninja.dwarf import _die_name
 from decompiler.structures.pseudo import SourceVariable
 
@@ -443,11 +442,11 @@ _A, _B = SourceVariable("a", 0xA0), SourceVariable("b", 0xB0)
 
 def _shared_slot_resolver(scope_a, scope_b):
     from decompiler.frontend.binaryninja.dwarf import (
+        AddressRange,
         DwarfFunction,
         DwarfVariable,
         DwarfVariableResolver,
         FixedLocation,
-        AddressRange,
         StackSlot,
     )
 
@@ -573,10 +572,10 @@ def test_disagreeing_addresses_are_ambiguous():
 
 def test_storage_sources_collects_every_variable_in_the_storage_ignoring_address_and_scope():
     from decompiler.frontend.binaryninja.dwarf import (
+        AddressRange,
         DwarfFunction,
         DwarfVariable,
         FixedLocation,
-        AddressRange,
         RangedLocation,
         RegisterSlot,
         StackSlot,

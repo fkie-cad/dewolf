@@ -16,9 +16,9 @@ from binaryninja import (
 )
 from binaryninja import Variable as bVariable
 from decompiler.frontend.lifter import Handler
-from decompiler.structures.pseudo import RegisterPair
+from decompiler.structures.pseudo import RegisterPair, SourceVariable
 from decompiler.structures.pseudo import Variable as Variable
-from decompiler.structures.pseudo import SourceVariable, VariableProvenance
+from decompiler.structures.pseudo import VariableProvenance
 
 
 class VariableHandler(Handler):
@@ -114,7 +114,9 @@ class VariableHandler(Handler):
         dwarf_storage_names = frozenset()
         if function is not None:  # no function: no DWARF function to look in
             try:
-                dwarf_storage_names = self._lifter.dwarf.storage_sources(provenance, self._lifter.bv.arch.get_reg_name, self._lifter.bv.start)
+                dwarf_storage_names = self._lifter.dwarf.storage_sources(
+                    provenance, self._lifter.bv.arch.get_reg_name, self._lifter.bv.start
+                )
             except Exception:
                 pass
         return replace(provenance.named(source, ("dwarf",)), dwarf_ambiguous=dwarf_ambiguous, dwarf_storage_names=dwarf_storage_names)

@@ -11,8 +11,8 @@ from decompiler.structures.pseudo.expressions import (
     ImportedFunctionSymbol,
     NotUseableConstant,
     RegisterPair,
-    Symbol,
     SourceVariable,
+    Symbol,
     Variable,
     VariableProvenance,
 )

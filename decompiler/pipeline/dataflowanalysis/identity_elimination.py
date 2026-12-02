@@ -14,11 +14,11 @@ from decompiler.structures.pseudo.instructions import Assignment, BaseAssignment
 from decompiler.task import DecompilerTask
 from decompiler.util.name_inheritance import (
     NameCandidates,
-    source_name_state,
     apply_names,
     collect_occurrences,
     is_name_target,
     name_chain_of,
+    source_name_state,
     ssa_key,
 )
 from networkx import DiGraph, node_disjoint_paths, weakly_connected_components

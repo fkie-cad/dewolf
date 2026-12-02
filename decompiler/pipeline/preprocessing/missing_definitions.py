@@ -11,8 +11,8 @@ from decompiler.structures.pseudo.expressions import GlobalVariable, Variable, V
 from decompiler.structures.pseudo.instructions import Assignment, Instruction, Phi, Relation
 from decompiler.structures.pseudo.operations import Call, ListOperation, OperationType, UnaryOperation
 from decompiler.task import DecompilerTask
-from decompiler.util.name_inheritance import AliasedVersionProvenances
 from decompiler.util.insertion_ordered_set import InsertionOrderedSet
+from decompiler.util.name_inheritance import AliasedVersionProvenances
 from networkx import DiGraph
 
 from .util import _init_basicblocks_of_definition, _init_basicblocks_usages_variable, _init_maps
