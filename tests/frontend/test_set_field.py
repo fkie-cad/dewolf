@@ -85,3 +85,21 @@ def test_array_element_write_at_offset_zero_is_lifted_as_store():
     address = UnaryOperation(OperationType.address, [out1], vartype=Pointer(Integer.int32_t(), 64))
     assert assignment.destination == UnaryOperation(OperationType.dereference, [address], vartype=Integer.int32_t(), writes_memory=2)
     assert assignment.value == value
+
+
+def test_non_aliased_array_element_write_keeps_bit_masking():
+    """
+    A non-aliased SSA field write `out#2.d = 0x25 @ out#1` must define the new version out#2. A store into memory does not
+    define any variable, so this write is still lifted as `out#2 = (out#1 & mask) | (0x25 << 32)`.
+    """
+    array_type = ArrayType(Integer.int32_t(), 16)
+    out2 = Variable("out", array_type, ssa_label=2)
+    instruction = MagicMock(offset=4)
+    handler = MagicMock(BYTE_SIZE=8)
+    handler._lifter.lift.side_effect = lambda obj, **kwargs: array_type if obj is instruction.dest.type else out2
+
+    assignment = AssignmentHandler.lift_set_field(handler, instruction, is_aliased=False)
+
+    assert assignment.destination == out2
+    assert assignment.value == handler._lift_masked_operand.return_value
+    handler._lift_array_element_destination.assert_not_called()

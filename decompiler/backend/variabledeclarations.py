@@ -13,7 +13,7 @@ from decompiler.structures.ast.syntaxtree import AbstractSyntaxTree
 from decompiler.structures.pseudo import GlobalVariable, Integer, Variable
 from decompiler.structures.pseudo.complextypes import Struct
 from decompiler.structures.pseudo.expressions import Constant
-from decompiler.structures.pseudo.typing import ArrayType, CustomType, Pointer
+from decompiler.structures.pseudo.typing import ArrayType, CustomType, Pointer, Type
 from decompiler.structures.visitors.ast_dataflowobjectvisitor import BaseAstDataflowObjectVisitor
 from decompiler.task import DecompilerTask
 from decompiler.util.insertion_ordered_set import InsertionOrderedSet
@@ -48,7 +48,14 @@ class LocalDeclarationGenerator:
 
         for variable_type, variables in sorted(variable_type_mapping.items(), key=lambda x: str(x)):
             for chunked_variables in LocalDeclarationGenerator._chunks(variables, vars_per_line):
-                yield CExpressionGenerator.format_variables_declaration(variable_type, [var.name for var in chunked_variables]) + ";"
+                yield LocalDeclarationGenerator._format_declaration(variable_type, chunked_variables) + ";"
+
+    @staticmethod
+    def _format_declaration(variable_type: Type, variables: List[Variable]) -> str:
+        """Declare aliased variables of array type (local arrays on the stack) as arrays, all others as usual."""
+        if isinstance(variable_type, ArrayType) and all(variable.is_aliased for variable in variables):
+            return f"{variable_type.type} {', '.join(f'{variable.name}[{variable_type.elements}]' for variable in variables)}"
+        return CExpressionGenerator.format_variables_declaration(variable_type, [variable.name for variable in variables])
 
     @staticmethod
     def _chunks(lst: List, n: int) -> Iterator[List]:

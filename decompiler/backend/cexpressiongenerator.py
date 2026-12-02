@@ -447,7 +447,11 @@ class CExpressionGenerator(DataflowObjectVisitorInterface):
         :param operation: unary operation to be tested
         :return: true if array element access false otherwise
         """
-        return operation.operation == OperationType.dereference and operation.array_info is not None and operation.operand.complexity > 1
+        return (
+            operation.operation == OperationType.dereference
+            and operation.array_info is not None
+            and (operation.operand.complexity > 1 or isinstance(operation.array_info.base.type, ArrayType))
+        )
 
     @staticmethod
     def _format_string_literal(constant: expressions.Constant) -> str:

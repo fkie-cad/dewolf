@@ -786,6 +786,15 @@ class TestExpression:
                 ),
                 "*(d + i * 0x4)/*d[i]*/",
             ),
+            (
+                UnaryOperation(
+                    OperationType.dereference,
+                    [UnaryOperation(OperationType.address, [arr := Variable("arr", ArrayType(int32, 16), is_aliased=True)])],
+                    vartype=int32,
+                    array_info=ArrayInfo(arr, 0, True),
+                ),
+                "arr[0]",
+            ),
         ],
     )
     def test_array_element_access_default(self, operation, result):
@@ -1302,6 +1311,15 @@ class TestLocalDeclarationGenerator:
             (1, [var_x.copy(), var_y.copy(), var_p.copy()], "int x;\nint y;\nint * p;"),
             (1, [var_x.copy(), var_y.copy(), var_fun_p.copy()], "int x;\nint y;\nint (* p)(int);"),
             (2, [var_x.copy(), var_y.copy(), var_fun_p.copy(), var_fun_p0.copy()], "int x, y;\nint (* p)(int), (* p0)(int);"),
+            (
+                2,
+                [
+                    Variable("a", ArrayType(Integer.int32_t(), 16), is_aliased=True),
+                    Variable("b", ArrayType(Integer.int32_t(), 16), is_aliased=True),
+                ],
+                "int a[16], b[16];",
+            ),
+            (1, [Variable("s", ArrayType(Integer.char(), 4))], "char* s;"),
         ],
     )
     def test_variable_declaration(self, vars_per_line: int, variables: List[Variable], expected: str):

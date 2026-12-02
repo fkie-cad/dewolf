@@ -8,7 +8,7 @@ from typing import DefaultDict, Dict, Iterator, List, Optional, Set, Tuple, Unio
 from decompiler.pipeline.stage import PipelineStage
 from decompiler.structures.pseudo.expressions import Constant, DataflowObject, Expression, Variable
 from decompiler.structures.pseudo.operations import ArrayInfo, BinaryOperation, OperationType, UnaryOperation
-from decompiler.structures.pseudo.typing import CustomType, Integer, Pointer, UnknownType
+from decompiler.structures.pseudo.typing import ArrayType, CustomType, Integer, Pointer, UnknownType
 from decompiler.task import DecompilerTask
 
 BYTE_SIZE = 8
@@ -106,7 +106,10 @@ class ArrayAccessDetection(PipelineStage):
         :param candidate: unary operation to be tested
         """
         operand = candidate.operand
-        if self._is_addition(operand):
+        if self._is_address_of_array_variable(operand):
+            self._candidates[operand.operand].append(Candidate(candidate, array_index=0, array_base=operand.operand))
+            self._update_candidate_offsets(operand.operand, "const", 0)
+        elif self._is_addition(operand):
             base, offset = self._get_base_and_offset(operand)
             if base and offset:
                 if (offset_details := self._parse_offset(offset)) is not None:
@@ -118,7 +121,20 @@ class ArrayAccessDetection(PipelineStage):
         """Iterates over array candidates and if consistency check is successful, set corresponding attributes in unary operation"""
         for base, offset_class in self._candidate_offset_classes.items():
             array_type_size = self._get_array_type_size(base)
-            self._mark_candidates_if_consistent_offsets(base, offset_class, array_type_size)
+            if isinstance(base.type, ArrayType):
+                self._mark_array_variable_candidates_if_consistent_offsets(base, offset_class, array_type_size)
+            else:
+                self._mark_candidates_if_consistent_offsets(base, offset_class, array_type_size)
+
+    def _mark_array_variable_candidates_if_consistent_offsets(self, base: Variable, offset_class: OffsetInfo, element_size: int) -> None:
+        """
+        Mark candidates *(&base + offset) of a variable of array type: its element size is known, so (in contrast to pointers)
+        also constant offsets only are array element accesses, provided all offsets fit the element size.
+        """
+        if not element_size or not (offset_class.mul | offset_class.var) <= {element_size}:
+            return
+        if all(constant % element_size == 0 for constant in offset_class.const):
+            self._set_array_element_access_attributes(base, element_size, element_size)
 
     def _get_array_type_size(self, base: Variable) -> int:
         """
@@ -191,6 +207,12 @@ class ArrayAccessDetection(PipelineStage):
         elif self._is_pointer_variable(right):
             base = right
             offset = left
+        elif self._is_address_of_array_variable(left):
+            base = left.operand
+            offset = right
+        elif self._is_address_of_array_variable(right):
+            base = right.operand
+            offset = left
         return base, offset
 
     def _parse_offset(self, offset: Expression) -> Optional[Tuple[str, Variable, int]]:
@@ -252,6 +274,19 @@ class ArrayAccessDetection(PipelineStage):
         :return: true if expression is a Variable of type Pointer false otherwise
         """
         return isinstance(expression, Variable) and isinstance(expression.type, Pointer)
+
+    @staticmethod
+    def _is_address_of_array_variable(expression: Expression) -> bool:
+        """
+        :param expression: expression to be checked
+        :return: true if expression is &array for a Variable of type ArrayType (e.g. a local array) false otherwise
+        """
+        return (
+            isinstance(expression, UnaryOperation)
+            and expression.operation == OperationType.address
+            and isinstance(expression.operand, Variable)
+            and isinstance(expression.operand.type, ArrayType)
+        )
 
     @staticmethod
     def _find_dereference_subexpressions(expression: DataflowObject) -> Iterator[UnaryOperation]:

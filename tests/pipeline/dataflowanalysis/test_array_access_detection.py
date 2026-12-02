@@ -11,7 +11,7 @@ from decompiler.structures.pseudo.operations import (
     OperationType,
     UnaryOperation,
 )
-from decompiler.structures.pseudo.typing import CustomType, Integer, Pointer
+from decompiler.structures.pseudo.typing import ArrayType, CustomType, Integer, Pointer
 from decompiler.task import DecompilerTask
 from decompiler.util.options import Options
 
@@ -2087,3 +2087,39 @@ def graphs_test11():
         )
     )
     return cfg, out_cfg
+
+
+def _local_array_store(array: Variable, offset: int) -> Assignment:
+    """*(&array + offset) = 1, or *(&array) = 1 for offset 0, as lifted for a write into an element of a local array."""
+    address = UnaryOperation(OperationType.address, [array], vartype=Pointer(Integer.int32_t(), 64))
+    if offset:
+        address = BinaryOperation(OperationType.plus, [address, Constant(offset, Integer.int64_t())], vartype=address.type)
+    return Assignment(UnaryOperation(OperationType.dereference, [address], vartype=Integer.int32_t(), writes_memory=1), Constant(1))
+
+
+def test_local_array_constant_offsets():
+    """
+    Stores into a local array (int arr[16]) are array element accesses although they only have constant offsets,
+    as the element size is known from the array type:
+    *(&arr#0) = 1; *(&arr#1 + 4) = 1   ->   arr[0] = 1; arr[1] = 1
+    """
+    arr0 = Variable("arr", ArrayType(Integer.int32_t(), 16), ssa_label=0, is_aliased=True)
+    arr1 = Variable("arr", ArrayType(Integer.int32_t(), 16), ssa_label=1, is_aliased=True)
+    cfg = ControlFlowGraph()
+    cfg.add_node(BasicBlock(0, [first := _local_array_store(arr0, 0), second := _local_array_store(arr1, 4)]))
+
+    run_array_access_detection(cfg)
+
+    assert first.destination.array_info == ArrayInfo(arr0, 0, True)
+    assert second.destination.array_info == ArrayInfo(arr1, 1, True)
+
+
+def test_local_array_offset_not_multiple_of_element_size():
+    """*(&arr + 2) = 1 for int arr[16] does not access an element, so it is no array element access."""
+    arr = Variable("arr", ArrayType(Integer.int32_t(), 16), ssa_label=0, is_aliased=True)
+    cfg = ControlFlowGraph()
+    cfg.add_node(BasicBlock(0, [store := _local_array_store(arr, 2)]))
+
+    run_array_access_detection(cfg)
+
+    assert store.destination.array_info is None
