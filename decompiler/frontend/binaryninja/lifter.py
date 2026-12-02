@@ -10,6 +10,7 @@ from decompiler.structures.pseudo import DataflowObject, Tag, UnknownExpression,
 from ...structures.pseudo.complextypes import ComplexTypeMap, UniqueNameProvider
 from .dwarf import DwarfVariableResolver
 from .handlers import HANDLERS
+from .parameter_sources import SysVAbiParameterSource
 
 
 class BinaryninjaLifter(ObserverLifter):
@@ -24,6 +25,8 @@ class BinaryninjaLifter(ObserverLifter):
         # inert unless dwarf_source_names is set, the binary has debug info and pyelftools is available.
         path = bv.file.filename if bv is not None and dwarf_source_names else None
         self.dwarf: DwarfVariableResolver = DwarfVariableResolver.for_path(path)
+        # names register parameters at function entry from the DWARF parameter types; inert like self.dwarf
+        self.parameter_source: SysVAbiParameterSource = SysVAbiParameterSource(self.dwarf, bv.start if bv is not None else None)
         for handler in HANDLERS:
             handler(self).register()
 
