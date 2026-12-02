@@ -1,3 +1,4 @@
+.SHELLFLAGS := -ec
 export VENV_PATH := .venv
 TESTED_COMPILER_VERSIONS := 9.2.1 9.3.1 10.1.1 10.2.0 11.3.0
 
