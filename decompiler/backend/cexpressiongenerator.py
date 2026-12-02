@@ -241,7 +241,7 @@ class CExpressionGenerator(DataflowObjectVisitorInterface):
                 case bytes():
                     val = "".join("\\x{:02x}".format(x) for x in expr.value)
                     return f'"{val}"' if len(val) <= MAX_GLOBAL_INIT_LENGTH else f'"{val[:MAX_GLOBAL_INIT_LENGTH]}..."'
-        if isinstance(expr.type, ArrayType):
+        if isinstance(expr.type, ArrayType) and isinstance(expr.value, list):
             match expr.type.type:
                 case CustomType(text="wchar16") | CustomType(text="wchar32"):
                     val = "".join(expr.value).translate(self.ESCAPE_TABLE)
@@ -447,7 +447,11 @@ class CExpressionGenerator(DataflowObjectVisitorInterface):
         :param operation: unary operation to be tested
         :return: true if array element access false otherwise
         """
-        return operation.operation == OperationType.dereference and operation.array_info is not None and operation.operand.complexity > 1
+        return (
+            operation.operation == OperationType.dereference
+            and operation.array_info is not None
+            and (operation.operand.complexity > 1 or isinstance(operation.array_info.base.type, ArrayType))
+        )
 
     @staticmethod
     def _format_string_literal(constant: expressions.Constant) -> str:

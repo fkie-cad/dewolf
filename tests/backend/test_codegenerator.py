@@ -31,7 +31,7 @@ from decompiler.structures.pseudo.operations import (
     OperationType,
     UnaryOperation,
 )
-from decompiler.structures.pseudo.typing import CustomType, Float, Integer, Pointer, Type, UnknownType
+from decompiler.structures.pseudo.typing import ArrayType, CustomType, Float, Integer, Pointer, Type, UnknownType
 from decompiler.task import DecompilerTask
 from decompiler.util.options import Options
 
@@ -786,6 +786,15 @@ class TestExpression:
                 ),
                 "*(d + i * 0x4)/*d[i]*/",
             ),
+            (
+                UnaryOperation(
+                    OperationType.dereference,
+                    [UnaryOperation(OperationType.address, [arr := Variable("arr", ArrayType(int32, 16), is_aliased=True)])],
+                    vartype=int32,
+                    array_info=ArrayInfo(arr, 0, True),
+                ),
+                "arr[0]",
+            ),
         ],
     )
     def test_array_element_access_default(self, operation, result):
@@ -1277,6 +1286,17 @@ class TestExpression:
     def test_escaped_string_constant(self, expr, expected):
         assert self._visit_code(expr) == expected
 
+    @pytest.mark.parametrize(
+        "expr, expected",
+        [
+            (Constant([1, 2, 3], ArrayType(Integer.int32_t(), 3)), "1, 2, 3"),
+            (Constant(57, ArrayType(Integer.int32_t(), 16)), "0x39"),
+        ],
+    )
+    def test_array_constant(self, expr, expected):
+        """Only a list value is printed as array literal; a scalar value of array type must not be iterated."""
+        assert CExpressionGenerator().visit(expr) == expected
+
 
 class TestLocalDeclarationGenerator:
     @pytest.mark.parametrize(
@@ -1291,6 +1311,15 @@ class TestLocalDeclarationGenerator:
             (1, [var_x.copy(), var_y.copy(), var_p.copy()], "int x;\nint y;\nint * p;"),
             (1, [var_x.copy(), var_y.copy(), var_fun_p.copy()], "int x;\nint y;\nint (* p)(int);"),
             (2, [var_x.copy(), var_y.copy(), var_fun_p.copy(), var_fun_p0.copy()], "int x, y;\nint (* p)(int), (* p0)(int);"),
+            (
+                2,
+                [
+                    Variable("a", ArrayType(Integer.int32_t(), 16), is_aliased=True),
+                    Variable("b", ArrayType(Integer.int32_t(), 16), is_aliased=True),
+                ],
+                "int a[16], b[16];",
+            ),
+            (1, [Variable("s", ArrayType(Integer.char(), 4))], "char* s;"),
         ],
     )
     def test_variable_declaration(self, vars_per_line: int, variables: List[Variable], expected: str):

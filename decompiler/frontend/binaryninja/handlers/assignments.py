@@ -7,6 +7,7 @@ import binaryninja
 from binaryninja import mediumlevelil
 from decompiler.frontend.lifter import Handler
 from decompiler.structures.pseudo import (
+    ArrayType,
     Assignment,
     BinaryOperation,
     Constant,
@@ -65,6 +66,8 @@ class AssignmentHandler(Handler):
                 lift as contraction (char) eax = value
         case 3: writing into higher register part: eax.ah = value
                 lift using bit masking eax = (eax & 0xffff00ff) + (value << 2)
+        case 4: writing into an array element: arr[1] = value (int arr[16])
+                lift as store *(&arr + 4) = value
         """
         # case 1 (struct), avoid set field of named integers:
         dest_type = self._lifter.lift(assignment.dest.type)
@@ -80,6 +83,10 @@ class AssignmentHandler(Handler):
                 writes_memory=assignment.dest.version,
             )
             value = self._lifter.lift(assignment.src)
+        # case 4 (array element), checked before the contraction so arr[0] is not lifted as a cast of the array:
+        elif is_aliased and isinstance(dest_type, ArrayType):
+            destination = self._lift_array_element_destination(assignment)
+            value = self._lifter.lift(assignment.src)
         # case 2 (contraction):
         elif assignment.offset == 0 and self._lifter.is_omitting_masks:
             destination = self._lift_contraction(assignment, is_aliased=is_aliased, parent=assignment)
@@ -89,6 +96,29 @@ class AssignmentHandler(Handler):
             destination = self._lifter.lift(assignment.dest, is_aliased=is_aliased, parent=assignment)
             value = self._lift_masked_operand(assignment)
         return Assignment(destination, value)
+
+    def _lift_array_element_destination(self, assignment: mediumlevelil.MediumLevelILSetVarField) -> UnaryOperation:
+        """
+        Lift the destination of a write into an array element as dereference of the array address plus the byte offset,
+        in the same way array element reads (e.g. [&arr + 4].d) are lifted.
+        The write modifies the array version before the write (prev); its new version is defined afterwards.
+        """
+        array_variable = self._lifter.lift(assignment.prev, is_aliased=True, parent=assignment)
+        address = UnaryOperation(
+            OperationType.address,
+            [array_variable],
+            vartype=Pointer(array_variable.type.type, assignment.function.view.address_size * self.BYTE_SIZE),
+        )
+        if assignment.offset:
+            address = BinaryOperation(
+                OperationType.plus, [address, Constant(assignment.offset, Integer(address.type.size, signed=True))], vartype=address.type
+            )
+        return UnaryOperation(
+            OperationType.dereference,
+            [address],
+            vartype=self._lifter.lift(assignment.src.expr_type, parent=assignment),
+            writes_memory=assignment.dest.version,
+        )
 
     def lift_get_field(self, instruction: mediumlevelil.MediumLevelILVarField, is_aliased=False, **kwargs) -> Operation:
         """

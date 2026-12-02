@@ -1,6 +1,6 @@
 import pytest
 from decompiler.pipeline.controlflowanalysis.expression_simplification.rules.simplify_redundant_reference import SimplifyRedundantReference
-from decompiler.structures.pseudo import Expression, Operation, OperationType, UnaryOperation, Variable
+from decompiler.structures.pseudo import ArrayType, Expression, Integer, Operation, OperationType, UnaryOperation, Variable
 
 
 @pytest.mark.parametrize(
@@ -9,6 +9,12 @@ from decompiler.structures.pseudo import Expression, Operation, OperationType, U
         (UnaryOperation(OperationType.dereference, [UnaryOperation(OperationType.address, [var := Variable("x")])]), [var]),
         (UnaryOperation(OperationType.address, [Variable("x")]), []),
         (UnaryOperation(OperationType.dereference, [Variable("x")]), []),
+        (
+            UnaryOperation(
+                OperationType.dereference, [UnaryOperation(OperationType.address, [Variable("arr", ArrayType(Integer.int32_t(), 16))])]
+            ),
+            [],
+        ),
     ],
 )
 def test_simplify_redundant_reference(operation: Operation, result: list[Expression]):
