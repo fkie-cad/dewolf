@@ -40,14 +40,20 @@ def debug_binary(tmp_path_factory):
     return str(out)
 
 
+def _options(dwarf_source_names: bool = True) -> Options:
+    options = Options.load_default_options()
+    options.set("binaryninja.dwarf_source_names", dwarf_source_names)
+    return options
+
+
 @pytest.fixture(scope="module")
 def frontend(debug_binary):
-    return BinaryninjaFrontend.from_path(debug_binary, Options.load_default_options())
+    return BinaryninjaFrontend.from_path(debug_binary, _options())
 
 
-def _variables(frontend, function_name):
+def _variables(frontend, function_name, dwarf_source_names: bool = True):
     """Lift a function and return all its lifted Variables (SSA form)."""
-    task = DecompilerTask(function_name, function_name, Options.load_default_options())
+    task = DecompilerTask(function_name, function_name, _options(dwarf_source_names))
     frontend.lift(task)
     return [v for instr in task.graph.instructions for v in list(instr.definitions) + list(instr.requirements) if isinstance(v, Variable)]
 
@@ -82,3 +88,9 @@ def test_source_name_survives_copy(frontend):
     provenance = names["a"]
     carrier = Variable("x", provenance=provenance)
     assert carrier.copy().provenance.source_name == "a"
+
+
+def test_no_source_names_by_default(frontend):
+    """dewolf reads the DWARF only if binaryninja.dwarf_source_names is set (default off)."""
+    assert not Options.load_default_options().getboolean("binaryninja.dwarf_source_names")
+    assert _source_names(_variables(frontend, "test2", dwarf_source_names=False)) == {}

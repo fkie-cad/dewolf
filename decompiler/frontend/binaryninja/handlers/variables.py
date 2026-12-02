@@ -15,6 +15,7 @@ from binaryninja import (
     SSAVariable,
 )
 from binaryninja import Variable as bVariable
+from decompiler.frontend.binaryninja.parameter_sources import canonical_register
 from decompiler.frontend.lifter import Handler
 from decompiler.structures.pseudo import RegisterPair, SourceVariable
 from decompiler.structures.pseudo import Variable as Variable
@@ -204,7 +205,13 @@ class VariableHandler(Handler):
             sources = self._dwarf_sources(provenance, uses)
             if len(sources) == 1:
                 return next(iter(sources)), False
-            source = self._parameter_source_by_index(provenance, bnv, function)
+            by_index = self._parameter_source_by_index(provenance, bnv, function)
+            if self._lifter.parameter_source.has_hidden_result_pointer(function.start):
+                by_index = None  # positions are shifted by the hidden result pointer: only the ABI table is reliable
+            by_abi = self._parameter_source_by_abi(provenance, function)
+            source = by_index or by_abi
+            if by_index is not None and by_abi is not None and by_index != by_abi:
+                source = None  # the two entry-parameter sources disagree: no name
             return source, source is None and len(sources) > 1
         except Exception:
             return None, False
@@ -244,6 +251,17 @@ class VariableHandler(Handler):
             if parameter == bnv:
                 return self._lifter.dwarf.parameter_by_index(function.start, index, len(parameters), self._lifter.bv.start)
         return None
+
+    def _parameter_source_by_abi(self, provenance: VariableProvenance, function) -> Optional[SourceVariable]:
+        """Name a register at function entry (version 0, no real definition) by the System V register its DWARF parameter arrives in.
+
+        Unlike the positional naming this does not need equal Binary Ninja and DWARF parameter counts.
+        """
+        if provenance.source_type != "RegisterVariableSourceType" or provenance.has_real_def or provenance.value_address is None:
+            return None
+        bv = self._lifter.bv
+        register = canonical_register(bv.arch, bv.arch.get_reg_name(provenance.storage))
+        return self._lifter.parameter_source.entry_parameter(function.start, register, function.name)
 
     def lift_variable_aliased(self, variable: MediumLevelILVarAliased, **kwargs) -> Variable:
         """Lift the given MediumLevelILVar_aliased operation."""

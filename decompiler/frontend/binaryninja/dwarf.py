@@ -25,7 +25,7 @@ import logging
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from functools import lru_cache
-from typing import Dict, FrozenSet, Iterator, Optional, Set, Tuple
+from typing import Dict, FrozenSet, Iterator, List, Optional, Set, Tuple
 
 from decompiler.structures.pseudo.expressions import SourceVariable
 
@@ -182,6 +182,10 @@ class DwarfFunction:
     variables: Tuple[DwarfVariable, ...]
     parameters: Tuple[Optional[SourceVariable], ...] = ()  # formal parameters in declaration order (None for any unnamed one)
     name: Optional[str] = None
+    # per parameter (parallel to `parameters`): its System V eightbyte classes, () if passed in memory, None if unclassifiable
+    eightbytes: Tuple[Optional[Tuple[str, ...]], ...] = ()
+    # the caller passes a hidden result pointer (aggregate returned in memory); None if the return type is not classifiable
+    returns_in_memory: Optional[bool] = False
 
 
 # Reference attributes carrying the name of a DIE with none of its own: a concrete instance of an
@@ -210,6 +214,253 @@ def _die_name(die, _seen: Optional[frozenset] = None) -> Optional[str]:
     return None
 
 
+# DW_AT_encoding values of DW_TAG_base_type used to classify parameter types.
+_ATE_COMPLEX_FLOAT = 0x03
+_ATE_FLOAT = 0x04
+
+# System V classes of one eightbyte of an argument.
+CLASS_INTEGER = "integer"
+CLASS_SSE = "sse"
+
+
+def _referenced_type(die):
+    """The DIE that `die`'s DW_AT_type (followed through abstract origins) points at, or None."""
+    owner = die
+    seen = set()
+    while owner is not None and owner.offset not in seen:
+        seen.add(owner.offset)
+        if "DW_AT_type" in owner.attributes:
+            try:
+                return owner.get_DIE_from_attribute("DW_AT_type")
+            except Exception:
+                return None
+        owner = next((_resolve_link(owner, link) for link in _NAME_ORIGIN_ATTRS if link in owner.attributes), None)
+    return None
+
+
+def _resolve_link(die, link: str):
+    try:
+        return die.get_DIE_from_attribute(link)
+    except Exception:
+        return None
+
+
+# Type DIEs that do not change how a value is passed.
+_TRANSPARENT_TYPE_TAGS = (
+    "DW_TAG_typedef",
+    "DW_TAG_const_type",
+    "DW_TAG_volatile_type",
+    "DW_TAG_restrict_type",
+    "DW_TAG_atomic_type",
+)
+_POINTER_TYPE_TAGS = ("DW_TAG_pointer_type", "DW_TAG_reference_type", "DW_TAG_rvalue_reference_type", "DW_TAG_ptr_to_member_type")
+_AGGREGATE_TYPE_TAGS = ("DW_TAG_structure_type", "DW_TAG_union_type", "DW_TAG_class_type", "DW_TAG_array_type")
+
+
+def _strip_type(type_die):
+    """Follow typedefs and qualifiers to the type that determines how a value is passed."""
+    for _ in range(64):  # bounded: malformed DWARF may contain cycles
+        if type_die is None or type_die.tag not in _TRANSPARENT_TYPE_TAGS:
+            return type_die
+        type_die = _resolve_link(type_die, "DW_AT_type") if "DW_AT_type" in type_die.attributes else None
+    return None
+
+
+def _byte_size(type_die) -> Optional[int]:
+    size = type_die.attributes.get("DW_AT_byte_size")
+    return size.value if size is not None and isinstance(size.value, int) else None
+
+
+class _Unclassified(Exception):
+    """The value's layout cannot be classified (unknown type, VLA, C++ base classes, ...)."""
+
+
+class _InMemory(Exception):
+    """The value is passed in memory (contains long double, unaligned fields, ...)."""
+
+
+def _array_count(array_die) -> Optional[int]:
+    """Number of elements of an array type (product over its dimensions); 0 for a flexible array, None if not constant."""
+    count = 1
+    for subrange in array_die.iter_children():
+        if subrange.tag != "DW_TAG_subrange_type":
+            continue
+        attributes = subrange.attributes
+        if "DW_AT_count" in attributes:
+            value = attributes["DW_AT_count"].value
+        elif "DW_AT_upper_bound" in attributes:
+            upper = attributes["DW_AT_upper_bound"].value
+            lower = attributes["DW_AT_lower_bound"].value if "DW_AT_lower_bound" in attributes else 0
+            value = upper - lower + 1 if isinstance(upper, int) and isinstance(lower, int) else None
+        else:
+            return 0  # flexible array member: occupies no bytes
+        if not isinstance(value, int):
+            return None
+        count *= value
+    return count
+
+
+def _type_size(type_die) -> Optional[int]:
+    """The size in bytes of a (stripped) type, computing it for arrays; None if unknown."""
+    if type_die is None:
+        return None
+    size = _byte_size(type_die)
+    if size is not None:
+        return size
+    if type_die.tag in _POINTER_TYPE_TAGS:
+        return 8
+    if type_die.tag == "DW_TAG_array_type":
+        element = _strip_type(_referenced_type(type_die))
+        count, element_size = _array_count(type_die), _type_size(element)
+        return count * element_size if count is not None and element_size is not None else None
+    return None
+
+
+def _scalar_eightbytes(type_die) -> Tuple[str, ...]:
+    """System V classes of a scalar type; raises _InMemory / _Unclassified."""
+    tag = type_die.tag
+    if tag in _POINTER_TYPE_TAGS or tag == "DW_TAG_enumeration_type":
+        return (CLASS_INTEGER,)
+    if tag != "DW_TAG_base_type":
+        raise _Unclassified()
+    size = _byte_size(type_die)
+    encoding = type_die.attributes.get("DW_AT_encoding")
+    encoding = encoding.value if encoding is not None else None
+    if encoding == _ATE_FLOAT:
+        if size in (4, 8):
+            return (CLASS_SSE,)
+        name = _die_name(type_die) or ""
+        if size == 16 and "long double" in name:
+            raise _InMemory()  # x87 class
+        raise _Unclassified()  # e.g. __float128 (SSE + SSEUP)
+    if encoding == _ATE_COMPLEX_FLOAT:
+        if size == 8:
+            return (CLASS_SSE,)
+        if size == 16:
+            return (CLASS_SSE, CLASS_SSE)
+        raise _InMemory()  # complex long double
+    if size is not None and size <= 8:
+        return (CLASS_INTEGER,)
+    if size == 16:
+        return (CLASS_INTEGER, CLASS_INTEGER)  # __int128
+    raise _Unclassified()
+
+
+def _scalar_alignment(type_die, size: int) -> int:
+    if type_die.tag == "DW_TAG_base_type":
+        encoding = type_die.attributes.get("DW_AT_encoding")
+        if encoding is not None and encoding.value == _ATE_COMPLEX_FLOAT:
+            return max(size // 2, 1)
+    return max(size, 1)
+
+
+def _leaves(type_die, base: int, depth: int) -> Iterator[Tuple[int, Tuple[str, ...]]]:
+    """Yield (byte offset, classes) of every scalar inside a type, flattening structs, unions and arrays."""
+    if depth > 16:
+        raise _Unclassified()
+    type_die = _strip_type(type_die)
+    if type_die is None:
+        raise _Unclassified()
+    tag = type_die.tag
+    if tag in ("DW_TAG_structure_type", "DW_TAG_class_type", "DW_TAG_union_type"):
+        is_union = tag == "DW_TAG_union_type"
+        for member in type_die.iter_children():
+            if member.tag == "DW_TAG_inheritance":
+                raise _Unclassified()  # C++ base classes: not handled
+            if member.tag != "DW_TAG_member":
+                continue
+            attributes = member.attributes
+            if "DW_AT_declaration" in attributes or "DW_AT_external" in attributes:
+                continue  # static member: not part of the object
+            location = attributes.get("DW_AT_data_member_location")
+            if location is not None and not isinstance(location.value, int):
+                raise _Unclassified()  # location expression (old DWARF)
+            offset = location.value if location is not None else None
+            if "DW_AT_bit_size" in attributes:  # bit field: an integer in the eightbyte holding its first bit
+                if "DW_AT_data_bit_offset" in attributes:
+                    offset = attributes["DW_AT_data_bit_offset"].value // 8
+                yield base + (offset or 0), (CLASS_INTEGER,)
+                continue
+            if offset is None:
+                if not is_union:
+                    raise _Unclassified()
+                offset = 0
+            yield from _leaves(_referenced_type(member), base + offset, depth + 1)
+        return
+    if tag == "DW_TAG_array_type":
+        element = _strip_type(_referenced_type(type_die))
+        count, element_size = _array_count(type_die), _type_size(element)
+        if count is None or element_size is None or count > 16:
+            raise _Unclassified()
+        for index in range(count):
+            yield from _leaves(element, base + index * element_size, depth + 1)
+        return
+    classes = _scalar_eightbytes(type_die)
+    size = _type_size(type_die)
+    if size is not None and base % _scalar_alignment(type_die, size):
+        raise _InMemory()  # unaligned field (packed struct)
+    yield base, classes
+
+
+def _merge_class(first: Optional[str], second: str) -> str:
+    """Merge two classes of one eightbyte: INTEGER wins over SSE."""
+    if first is None or first == second:
+        return second
+    return CLASS_INTEGER
+
+
+def _eightbytes(type_die) -> Optional[Tuple[str, ...]]:
+    """The System V classes of the eightbytes a value of this type is passed in.
+
+    () if it is passed in memory, None if the layout cannot be classified. Aggregates (struct, union,
+    array) of at most 16 bytes are classified per eightbyte: INTEGER if any integer-class scalar lies
+    in it, SSE if only float/double do; an aggregate larger than 16 bytes, or containing long double
+    or unaligned fields, goes to memory.
+    """
+    type_die = _strip_type(type_die)
+    if type_die is None:
+        return None
+    try:
+        if type_die.tag not in _AGGREGATE_TYPE_TAGS:
+            return _scalar_eightbytes(type_die)
+        size = _type_size(type_die)
+        if size is None:
+            return None
+        if size == 0:
+            return ()  # empty struct (GNU C): occupies no register and no stack slot
+        if size > 16:
+            return ()
+        classes: List[Optional[str]] = [None] * ((size + 7) // 8)
+        for offset, leaf_classes in _leaves(type_die, 0, 0):
+            for index, leaf_class in enumerate(leaf_classes):
+                slot = offset // 8 + index
+                if slot >= len(classes):
+                    raise _Unclassified()
+                classes[slot] = _merge_class(classes[slot], leaf_class)
+        if any(leaf_class is None for leaf_class in classes):
+            return None  # an eightbyte of pure padding: not handled
+        return tuple(classes)
+    except _InMemory:
+        return ()
+    except _Unclassified:
+        return None
+
+
+def _returns_in_memory(subprogram_die) -> Optional[bool]:
+    """True if the function returns an aggregate in memory (the caller passes a hidden result pointer).
+
+    Scalars (including long double, returned in x87 registers) never do. None if the returned aggregate
+    cannot be classified, so it is unknown whether the first integer register carries the pointer.
+    """
+    return_type = _strip_type(_referenced_type(subprogram_die))
+    if return_type is None or return_type.tag not in _AGGREGATE_TYPE_TAGS:
+        return False
+    eightbytes = _eightbytes(return_type)
+    if eightbytes is None:
+        return None
+    return eightbytes == ()
+
+
 def _parameters(die) -> Tuple[Optional[SourceVariable], ...]:
     """Return a subprogram's formal parameters in declaration order (None for any unnamed one).
 
@@ -219,6 +470,11 @@ def _parameters(die) -> Tuple[Optional[SourceVariable], ...]:
     positions are kept as None so the index stays aligned with the disassembler's list.
     """
     return tuple(_source_of(child) for child in die.iter_children() if child.tag == "DW_TAG_formal_parameter")
+
+
+def _parameter_eightbytes(die) -> Tuple[Optional[Tuple[str, ...]], ...]:
+    """The System V eightbyte classes of each formal parameter, parallel to _parameters."""
+    return tuple(_eightbytes(_referenced_type(child)) for child in die.iter_children() if child.tag == "DW_TAG_formal_parameter")
 
 
 def _source_of(die) -> Optional[SourceVariable]:
@@ -304,7 +560,7 @@ class _DwarfParser:
         if low_pc is None or name is None:
             return None
         variables = tuple(self._parse_locals(die, expr_parser, dwarf_version, loclist_base))
-        return DwarfFunction(low_pc.value, variables, _parameters(die), name)
+        return DwarfFunction(low_pc.value, variables, _parameters(die), name, _parameter_eightbytes(die), _returns_in_memory(die))
 
     def _parse_locals(self, die, expr_parser, dwarf_version, loclist_base) -> Iterator[DwarfVariable]:
         """Yield the named local variables and parameters of a subprogram that have a resolvable location."""
@@ -500,9 +756,11 @@ class DwarfVariableResolver:
         """
         self._functions: Dict[int, DwarfFunction] = {}  # {DWARF entry address: function}
         self._globals: Dict[int, SourceVariable] = {}  # {DWARF address: source variable}
+        self.arch: Optional[str] = None  # pyelftools machine arch, e.g. 'x64'
         self._image_base: int = 0  # base the DWARF addresses are relative to (see _DwarfParser._elf_image_base)
         if _DWARF_AVAILABLE and path:
             try:
+                self.arch = _parse_arch(path)
                 self._functions = _parse_dwarf(path)
                 self._image_base, self._globals = _parse_globals(path)
             except Exception as exc:  # never let ground-truth parsing break lifting
@@ -603,6 +861,12 @@ class DwarfVariableResolver:
         if provenance.value_address is None or provenance.function is None:
             return None  # location lists cannot match, fixed locations still can
         return provenance.value_address - (provenance.function - low_pc)  # BN address -> DWARF address
+
+
+def _parse_arch(path: str) -> str:
+    """The pyelftools machine architecture name of an ELF binary (e.g. 'x64')."""
+    with open(path, "rb") as file_handle:
+        return ELFFile(file_handle).get_machine_arch()
 
 
 def _parse_dwarf(path: str) -> Dict[int, DwarfFunction]:
