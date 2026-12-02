@@ -105,10 +105,14 @@ class AssignmentHandler(Handler):
         """
         array_variable = self._lifter.lift(assignment.prev, is_aliased=True, parent=assignment)
         address = UnaryOperation(
-            OperationType.address, [array_variable], vartype=Pointer(array_variable.type.type, assignment.function.view.address_size * self.BYTE_SIZE)
+            OperationType.address,
+            [array_variable],
+            vartype=Pointer(array_variable.type.type, assignment.function.view.address_size * self.BYTE_SIZE),
         )
         if assignment.offset:
-            address = BinaryOperation(OperationType.plus, [address, Constant(assignment.offset, Integer(address.type.size, signed=True))], vartype=address.type)
+            address = BinaryOperation(
+                OperationType.plus, [address, Constant(assignment.offset, Integer(address.type.size, signed=True))], vartype=address.type
+            )
         return UnaryOperation(
             OperationType.dereference,
             [address],
