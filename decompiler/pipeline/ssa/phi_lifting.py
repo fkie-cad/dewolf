@@ -307,8 +307,7 @@ class PhiFunctionLifter:
         """
         This function removes the Phi-functions of basic block 'basic_block' from the list of instructions.
         """
-        for phi_inst in self._phi_functions_of[basic_block]:
-            basic_block.remove_instruction(phi_inst)
+        basic_block.instructions = [instruction for instruction in basic_block.instructions if not isinstance(instruction, Phi)]
 
 
 class _ParallelCopySequentializer:

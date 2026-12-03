@@ -182,9 +182,9 @@ class BasicBlock(GraphNodeInterface):
         for instruction in self._instructions:
             if isinstance(instruction, Assignment):
                 for defined_value in instruction.definitions:
-                    definitions[defined_value] = definitions.get(defined_value, []) + [instruction]
+                    definitions.setdefault(defined_value, []).append(instruction)
             for dependency in instruction.requirements:
-                dependencies[dependency] = dependencies.get(dependency, []) + [instruction]
+                dependencies.setdefault(dependency, []).append(instruction)
         # set internal structures and notify the graph
         self._var_to_definitions = definitions
         self._var_to_usages = dependencies
