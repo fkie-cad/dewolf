@@ -142,6 +142,7 @@ class MockSwitch(Mock):
         """Create a new MockSwitch for testing purposes only."""
         super().__init__(spec=MediumLevelILJumpTo)
         self.ssa_memory_version = 0
+        self.get_ssa_var_version = Mock(return_value=0)
         self.function = None  # prevents lifting of tags
         self.dest = Mock(spec=Variable)
         self.dest.possible_values = Mock(spec=PossibleValueSet)
