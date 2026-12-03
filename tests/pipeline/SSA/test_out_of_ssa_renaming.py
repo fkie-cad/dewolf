@@ -858,11 +858,11 @@ def test_conditional_renaming_relation(graph_with_relation):
     eax_7 = Variable("eax_7", Integer(32, True), 8, False, None)
 
     assert conditional_variable_renamer.renaming_map == {
-        var_28: Variable("var_1", Pointer(Integer(32, True), 32)),
+        var_28: Variable("var_0", Pointer(Integer(32, True), 32)),
         edx_3: Variable("var_2", Integer(32, True)),
         eax_7: Variable("var_3", Integer(32, True)),
-        var_1c[0]: Variable("var_0", Integer(32, True), is_aliased=True),
-        var_1c[2]: Variable("var_0", Integer(32, True), is_aliased=True),
+        var_1c[0]: Variable("var_1", Integer(32, True), is_aliased=True),
+        var_1c[2]: Variable("var_1", Integer(32, True), is_aliased=True),
         var_1c[3]: Variable("var_4", Integer(32, True), is_aliased=True),
         var_1c[4]: Variable("var_4", Integer(32, True), is_aliased=True),
     }
