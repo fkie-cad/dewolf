@@ -459,11 +459,16 @@ class Boissinot:
     def _remove_nop_instr(self, cfg: ControlFlowGraph) -> None:
         """Remove all instructions of the form x = x and all relations as they have been considered already and are not needed anymore."""
         for basic_block in cfg:
-            for instruction in basic_block.instructions:
-                if (
-                    isinstance(instruction, Assignment)
-                    and isinstance(instruction.destination, Variable)
-                    and isinstance(instruction.value, Variable)
-                    and instruction.destination == instruction.value
-                ) or isinstance(instruction, Relation):
-                    basic_block.replace_instruction(instruction, [])
+            basic_block.instructions = [
+                instruction
+                for instruction in basic_block.instructions
+                if not (
+                    (
+                        isinstance(instruction, Assignment)
+                        and isinstance(instruction.destination, Variable)
+                        and isinstance(instruction.value, Variable)
+                        and instruction.destination == instruction.value
+                    )
+                    or isinstance(instruction, Relation)
+                )
+            ]
