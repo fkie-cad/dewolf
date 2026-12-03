@@ -13,11 +13,10 @@ DependencyNode = Variable
 
 
 def _collect_variables(cfg: ControlFlowGraph) -> Iterator[Variable]:
-    """Yield all variables contained in the given control flow graph."""
+    """Yield all variables defined or used in the given control flow graph (as liveness/interference graph see them)."""
     for instruction in cfg.instructions:
-        for subexpression in instruction.subexpressions():
-            if isinstance(subexpression, Variable):
-                yield subexpression
+        yield from instruction.definitions
+        yield from instruction.requirements
 
 
 def dependency_graph_from_cfg(
