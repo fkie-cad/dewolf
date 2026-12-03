@@ -50,9 +50,13 @@ class VariableHandler(Handler):
         self, variable: bVariable, is_aliased: bool = True, parent: Optional[MediumLevelILInstruction] = None, **kwargs
     ) -> Variable:
         """Lift the given non-ssa variable, annotating the memory version of the parent instruction, if available."""
-        ssa_label = parent.ssa_memory_version if parent else 0
-        # an aliased variable (e.g. in &x) is the SSA version x#ssa_label: give it that version's provenance
-        ssa_variable = SSAVariable(variable, ssa_label) if parent and self._is_aliased(variable) else None
+        if parent and not self._is_aliased(variable):
+            # Binja keeps this variable in its own SSA (e.g. &x only passed to memset): use that version, not a memory version
+            ssa_label, is_aliased = parent.get_ssa_var_version(variable), False
+        else:
+            ssa_label = parent.ssa_memory_version if parent else 0
+        # &x is the SSA version x#ssa_label: give it that version's provenance
+        ssa_variable = SSAVariable(variable, ssa_label) if parent else None
         return Variable(
             variable.name,
             self._lifter.lift(variable.type),
