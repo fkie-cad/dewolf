@@ -105,31 +105,34 @@ class ArrayAccessDetection(PipelineStage):
         }
         for instr in task.graph.instructions:
             for dereference in self._find_dereference_subexpressions(instr):
-                self._add_possible_array_element_access_candidates(dereference)
+                self._collect_candidate(dereference)
         self._mark_candidates_as_array_element_accesses()
         self._remove_unused_propagated_definitions(task)
 
-    def _add_possible_array_element_access_candidates(self, candidate: UnaryOperation) -> None:
-        """
-        Tries to get base and offset; on success tests
-        base is not saved yet, saves it.
-        Puts the offset to the corresponding class (constant, variable or multiplication (incl. left-shift))
-        :param candidate: unary operation to be tested
-        """
-        operand = candidate.operand
+    def _collect_candidate(self, dereference: UnaryOperation) -> None:
+        """Record a dereference and its offset if it matches an array access pattern."""
+        operand = dereference.operand
         if self._is_address_of_array_variable(operand):
-            self._candidates[operand.operand].append(Candidate(candidate, array_index=0, array_base=operand.operand))
-            self._update_candidate_offsets(operand.operand, "const", 0)
-        elif self._is_addition(operand):
-            base, offset = self._get_base_and_offset(operand)
-            if base and offset:
-                offset_definition = self._get_scaled_index_definition(base, offset)
-                if (offset_details := self._parse_offset(offset_definition.value if offset_definition else offset)) is not None:
-                    offset_class, index, element_size = offset_details
-                    self._candidates[base].append(
-                        Candidate(candidate, array_index=index, array_base=base, offset_definition=offset_definition)
-                    )
-                    self._update_candidate_offsets(base, offset_class, element_size)
+            base = operand.operand
+            self._candidates[base].append(Candidate(dereference, array_base=base, array_index=0))
+            self._update_candidate_offsets(base, "const", 0)
+            return
+
+        if not self._is_addition(operand):
+            return
+
+        base, offset = self._get_base_and_offset(operand)
+        if base is None or offset is None:
+            return
+
+        offset_definition = self._get_scaled_index_definition(base, offset)
+        offset_details = self._parse_offset(offset_definition.value if offset_definition else offset)
+        if offset_details is None:
+            return
+
+        offset_class, index, offset_value = offset_details
+        self._candidates[base].append(Candidate(dereference, array_base=base, array_index=index, offset_definition=offset_definition))
+        self._update_candidate_offsets(base, offset_class, offset_value)
 
     def _get_scaled_index_definition(self, base: Variable, offset: Expression) -> Optional[Assignment]:
         """
@@ -257,7 +260,7 @@ class ArrayAccessDetection(PipelineStage):
             offset = left
         return base, offset
 
-    def _parse_offset(self, offset: Expression) -> Optional[Tuple[str, Variable, int]]:
+    def _parse_offset(self, offset: Expression) -> Optional[Tuple[str, Union[int, Variable], int]]:
         """
         Checks if in *(base + offset) offset has following form:
         - const - *(base + const) direct access to array element via known index. NON_RELIABLE
