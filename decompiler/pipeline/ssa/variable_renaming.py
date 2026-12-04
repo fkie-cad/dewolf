@@ -209,20 +209,18 @@ class VariableRenamer:
         Give all variables of a class the same new name and the type of the class: the name of its global variable or function argument
         if it contains one, otherwise the name var_i, numbered in the order of the classes, as in compute_new_name_for_each_variable.
 
+        All variables of a global get one type (see _type_of_each_global), also if they are in different classes.
         The names of the global variables and function arguments are reserved, so no other class gets them.
         """
-        reserved_names = set(self.variable_for_function_arg)
-        reserved_names.update(
-            variable.name for variable_class in variable_classes for variable in variable_class if isinstance(variable, GlobalVariable)
-        )
+        type_of_global = self._type_of_each_global(variable for variable_class in variable_classes for variable in variable_class)
+        reserved_names = set(self.variable_for_function_arg) | set(type_of_global)
         counter = 0
         for variable_class in variable_classes:
             if (global_name := self._global_name_of(variable_class)) is not None:
-                new_name = global_name
+                new_name, class_type = global_name, type_of_global[global_name]
             else:
                 new_variable, counter = self._new_variable_name_for(variable_class, counter, reserved_names)
-                new_name = new_variable.name
-            class_type = self.class_type(variable_class)
+                new_name, class_type = new_variable.name, new_variable.type
             for variable in variable_class:
                 self.renaming_map[variable] = self.renamed_copy(variable, new_name, class_type)
 
