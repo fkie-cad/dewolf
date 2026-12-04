@@ -2,14 +2,15 @@
 
 import random
 from dataclasses import dataclass
-from itertools import combinations
+from itertools import combinations, product
 from logging import debug
 from operator import attrgetter
-from typing import List, Optional, Set, Tuple
+from typing import Dict, List, Optional, Set, Tuple
 
 import numpy as np
 from decompiler.pipeline.ssa.conditional_attribute_helper import cannot_share_name
 from decompiler.pipeline.ssa.dependency_graph import DependencyNode
+from decompiler.pipeline.ssa.value_interferencegraph import can_be_in_same_class
 from decompiler.structures.interferencegraph import InterferenceGraph
 from networkx import Graph, all_simple_edge_paths, connected_components, has_path, minimum_cut, shortest_path_length, subgraph_view
 from scipy.optimize import Bounds, LinearConstraint, milp
@@ -196,11 +197,9 @@ class VariableClassSplitter:
             class_representative_1, class_representative_2 = representative_of[node_1], representative_of[node_2]
             if class_representative_1 == class_representative_2:
                 continue
-            if any(
-                cannot_share_name(self.interference_graph, member_1, member_2)
-                for member_1 in members_of_class[class_representative_1]
-                for member_2 in members_of_class[class_representative_2]
-            ):
+            # The members of a class can be in the same class and do not interfere, so we compare one member of each class.
+            members_1, members_2 = members_of_class[class_representative_1], members_of_class[class_representative_2]
+            if not can_be_in_same_class(members_1[0], members_2[0]) or self.interference_graph.classes_interfere(members_1, members_2):
                 continue
             if len(members_of_class[class_representative_1]) < len(members_of_class[class_representative_2]):
                 class_representative_1, class_representative_2 = class_representative_2, class_representative_1
@@ -221,9 +220,18 @@ class VariableClassSplitter:
         interfering_pairs = []
         for component in connected_components(graph):
             # A component is a set, whose order depends on the hash seed, so take its nodes in the order of the graph.
-            for node_1, node_2 in combinations([node for node in graph if node in component], 2):
-                if cannot_share_name(self.interference_graph, node_1, node_2):
-                    interfering_pairs.append((node_1, node_2))
+            nodes = [node for node in graph if node in component]
+            interfering_pairs.extend(self.interference_graph.get_subgraph_of(nodes).edges)
+            same_group_nodes: Dict[DependencyNode, List[DependencyNode]] = dict()
+            for node in nodes:
+                for representative in same_group_nodes:
+                    if can_be_in_same_class(representative, node):
+                        same_group_nodes[representative].append(node)
+                        break
+                else:
+                    same_group_nodes[node] = [node]
+            for group_1, group_2 in combinations(same_group_nodes.values(), 2):
+                interfering_pairs.extend(product(group_1, group_2))
         return interfering_pairs
 
     @staticmethod

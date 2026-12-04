@@ -30,6 +30,14 @@ class InterferenceGraph(Graph):
         """Checks whether the given variables interfere."""
         return any(self.has_edge(variable_1, variable_2) for variable_1, variable_2 in combinations(variables, 2))
 
+    def classes_interfere(self, first_class: Iterable[Variable], second_class: Iterable[Variable]) -> bool:
+        """Checks whether a variable of the first class interferes with a variable of the second class.
+        We check the neighbors of the smaller class against the other class."""
+        first_class, second_class = set(first_class), set(second_class)
+        if len(first_class) > len(second_class):
+            first_class, second_class = second_class, first_class
+        return any(neighbor in second_class for variable in first_class if variable in self for neighbor in self.neighbors(variable))
+
     def get_interfering_variables(self, *variables: Variable) -> Iterable[Tuple[Variable, Variable]]:
         """Returns all variable pairs that interfere in the given set of variables"""
         for variable_1, variable_2 in combinations(variables, 2):
@@ -46,9 +54,7 @@ class InterferenceGraph(Graph):
         """
         subgraph = InterferenceGraph()
         subgraph.add_nodes_from((node for node in variable_group if node in self.nodes))
-        for node1, node2 in combinations(subgraph.nodes, 2):
-            if self.are_interfering(node1, node2):
-                subgraph.add_edge(node1, node2)
+        subgraph.add_edges_from((node, neighbor) for node in subgraph for neighbor in self.neighbors(node) if neighbor in subgraph)
         return subgraph
 
     def contract_independent_set(self, variables: List[Variable]) -> None:
@@ -59,10 +65,9 @@ class InterferenceGraph(Graph):
         """
         remaining_variable = variables[0]
         for variable in variables[1:]:
-            for neighbor in self.neighbors(variable):
-                if neighbor == remaining_variable:
-                    raise ValueError(f"The given set of variables is not an independent set. At least two variables interfere!")
-                self.add_edge(remaining_variable, neighbor)
+            if self.has_edge(variable, remaining_variable):
+                raise ValueError(f"The given set of variables is not an independent set. At least two variables interfere!")
+            self.add_edges_from((remaining_variable, neighbor) for neighbor in self.neighbors(variable))
             self.remove_node(variable)
 
     def update_for_instruction_sequence(
@@ -97,12 +102,15 @@ class InterferenceGraph(Graph):
         if function_parameters:
             self._add_function_parameter_interference(liveness_analysis, cfg.root, function_parameters)
         for basicblock in cfg:
-            self._create_interference(liveness_analysis.live_in_of(basicblock))
             self._create_interference(liveness_analysis.live_out_of(basicblock))
             current_live_set = liveness_analysis.live_out_of(basicblock)
             non_phi_instructions = [i for i in basicblock.instructions if not isinstance(i, Phi)]
             for instruction in reversed(non_phi_instructions):
                 current_live_set = self._update_interference_graph_live_set_regarding(instruction, current_live_set)
+            # The variables of current_live_set pairwise interfere. LiveIn is contained in it, so its variables pairwise interfere as well.
+            # To be safe, we add the interferences of the live-in variables that are not in it.
+            if missing_live_in := liveness_analysis.live_in_of(basicblock) - current_live_set:
+                self._interference_graph_add_edges(missing_live_in, current_live_set)
 
             dead_phi_function_definitions = liveness_analysis.defs_phi_of(basicblock) - liveness_analysis.live_in_of(basicblock)
             self._interference_graph_add_edges(dead_phi_function_definitions, liveness_analysis.live_in_of(basicblock))

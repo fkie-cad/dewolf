@@ -827,18 +827,18 @@ def test_minimal_renaming_relation(graph_with_relation, variable):
     var_1c = [Variable("var_1c", Integer(32, True), i, True, None) for i in range(5)]
     edx_3 = Variable("edx_3", Integer(32, True), 4, False, None)
     eax_7 = Variable("eax_7", Integer(32, True), 8, False, None)
-    variable[0].is_aliased = True
     variable[1].is_aliased = True
+    variable[0].is_aliased = True
     variable[3]._type = Pointer(Integer(32, True), 32)
 
     assert minimal_variable_renamer.renaming_map == {
         var_28: variable[3],
         edx_3: variable[2],
         eax_7: variable[2],
-        var_1c[0]: variable[0],
-        var_1c[2]: variable[0],
-        var_1c[3]: variable[1],
-        var_1c[4]: variable[1],
+        var_1c[0]: variable[1],
+        var_1c[2]: variable[1],
+        var_1c[3]: variable[0],
+        var_1c[4]: variable[0],
     }
 
 
