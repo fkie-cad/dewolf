@@ -2,10 +2,15 @@ import pytest
 from decompiler.pipeline.controlflowanalysis.expression_simplification.rules.collapse_constants import CollapseConstants
 from decompiler.pipeline.controlflowanalysis.expression_simplification.rules.collapse_nested_constants import CollapseNestedConstants
 from decompiler.pipeline.controlflowanalysis.expression_simplification.rules.rule import SimplificationRule
+from decompiler.pipeline.controlflowanalysis.expression_simplification.rules.simplify_redundant_reference import SimplifyRedundantReference
 from decompiler.pipeline.controlflowanalysis.expression_simplification.rules.simplify_trivial_arithmetic import SimplifyTrivialArithmetic
 from decompiler.pipeline.controlflowanalysis.expression_simplification.rules.sub_to_add import SubToAdd
 from decompiler.pipeline.controlflowanalysis.expression_simplification.rules.term_order import TermOrder
-from decompiler.pipeline.controlflowanalysis.expression_simplification.stages import _ExpressionSimplificationBase
+from decompiler.pipeline.controlflowanalysis.expression_simplification.stages import (
+    ExpressionSimplificationAst,
+    ExpressionSimplificationCfg,
+    _ExpressionSimplificationBase,
+)
 from decompiler.structures.pseudo import (
     Assignment,
     BinaryOperation,
@@ -15,6 +20,7 @@ from decompiler.structures.pseudo import (
     Integer,
     Operation,
     OperationType,
+    UnaryOperation,
     Variable,
 )
 
@@ -41,8 +47,12 @@ def _c_i32(value: int) -> Constant:
     return Constant(value, Integer.int32_t())
 
 
-def _v_i32(name: str) -> Variable:
-    return Variable(name, Integer.int32_t())
+def _v_i32(name: str, ssa_label: int = None) -> Variable:
+    return Variable(name, Integer.int32_t(), ssa_label)
+
+
+def _deref_address(variable: Variable) -> UnaryOperation:
+    return UnaryOperation(OperationType.dereference, [UnaryOperation(OperationType.address, [variable])])
 
 
 @pytest.mark.parametrize(
@@ -74,3 +84,16 @@ def test_simplify_instructions_with_rule_set_max_iterations(
 ):
     iterations = _ExpressionSimplificationBase._simplify_instructions_with_rule_set([instruction], rule_set, max_iterations, True)
     assert (iterations > max_iterations) == expect_exceed_max_iterations
+
+
+def test_cfg_simplification_keeps_dereferenced_address_as_destination():
+    """*(&(v#2)) = x must not become v#2 = x in SSA form, because v#2 is already defined."""
+    instruction = Assignment(_deref_address(_v_i32("v", 2)), _deref_address(_v_i32("w", 1)))
+    ExpressionSimplificationCfg._simplify_instructions_with_rule_set([instruction], [SimplifyRedundantReference()], 100, True)
+    assert instruction == Assignment(_deref_address(_v_i32("v", 2)), _v_i32("w", 1))
+
+
+def test_ast_simplification_simplifies_dereferenced_address_as_destination():
+    instruction = Assignment(_deref_address(_v_i32("v")), _deref_address(_v_i32("w")))
+    ExpressionSimplificationAst._simplify_instructions_with_rule_set([instruction], [SimplifyRedundantReference()], 100, True)
+    assert instruction == Assignment(_v_i32("v"), _v_i32("w"))
