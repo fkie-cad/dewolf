@@ -54,9 +54,7 @@ class InterferenceGraph(Graph):
         """
         subgraph = InterferenceGraph()
         subgraph.add_nodes_from((node for node in variable_group if node in self.nodes))
-        for node1, node2 in combinations(subgraph.nodes, 2):
-            if self.are_interfering(node1, node2):
-                subgraph.add_edge(node1, node2)
+        subgraph.add_edges_from((node, neighbor) for node in subgraph for neighbor in self.neighbors(node) if neighbor in subgraph)
         return subgraph
 
     def contract_independent_set(self, variables: List[Variable]) -> None:

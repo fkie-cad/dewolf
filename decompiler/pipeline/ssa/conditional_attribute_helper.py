@@ -79,7 +79,7 @@ def cannot_share_name(interference_graph: InterferenceGraph, variable_1: Variabl
     """
     if variable_1.type is None or variable_2.type is None:
         raise Exception("Encountered a None type variable in the SSA-Stage!")
-    return interference_graph.are_interfering(variable_1, variable_2) or not can_be_in_same_class(variable_1, variable_2)
+    return not can_be_in_same_class(variable_1, variable_2) or interference_graph.has_edge(variable_1, variable_2)
 
 
 def get_phi_pairs(cfg: ControlFlowGraph) -> PhiPairs:

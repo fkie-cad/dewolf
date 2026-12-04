@@ -986,25 +986,25 @@ def test_graph_with_input_arguments_more_variable_types_minimization(graph_with_
                     |    v                                                           +-----------------------------------------+  |
                     |  +----------------------------------+                          |                   4.                    |  |
                     |  |                4.                |                          | arg1 = (arg1 - arg2) + 0x1              |  |
-                    |  | arg2#4 = ϕ(arg2#2,arg2#3)        |                          | var_0 = arg1                            |  |
-                    +> | v#1 = (arg1#0 - arg2#4) + 0x1    |                          | arg1 = 0x1                              |  |
-                       +----------------------------------+                          | var_1 = 0x1                             | <+
+                    |  | arg2#4 = ϕ(arg2#2,arg2#3)        |                          | var_0 = 0x1                             |  |
+                    +> | v#1 = (arg1#0 - arg2#4) + 0x1    |                          | var_1 = 0x1                             |  |
+                       +----------------------------------+                          |                                         | <+
                          |                                                           +-----------------------------------------+
                          |                                                             |
                          v                                                             |
     +------------+     +----------------------------------+                            v
     |            |     |                5.                |     +--------------+     +-----------------------------------------+
     |     7.     |     | u#2 = ϕ(0x1,u#5)                 |     |      7.      |     |                   5.                    |
-    | return x#2 |     | v#2 = ϕ(v#1,v#2)                 |     | return var_1 | <-- | if(arg1 <= arg2)                        | <+
+    | return x#2 |     | v#2 = ϕ(v#1,v#2)                 |     | return var_1 | <-- | if(var_0 <= arg2)                       | <+
     |            |     | x#2 = ϕ(0x1,y#1)                 |     +--------------+     +-----------------------------------------+  |
     |            | <-- | if(u#2 <= arg2#4)                | <+                         |                                          |
     +------------+     +----------------------------------+  |                         |                                          |
                          |                                   |                         v                                          |
                          |                                   |                       +-----------------------------------------+  |
                          v                                   |                       |                   6.                    |  |
-                       +----------------------------------+  |                       | var_2 = arg1 + 0x1                      |  |
-                       |                6.                |  |                       | var_3 = (((long) var_0) * var_1) / arg1 |  |
-                       | u#5 = u#2 + 0x1                  |  |                       | arg1 = var_2                            |  |
+                       +----------------------------------+  |                       | var_2 = var_0 + 0x1                     |  |
+                       |                6.                |  |                       | var_3 = (((long) arg1) * var_1) / var_0 |  |
+                       | u#5 = u#2 + 0x1                  |  |                       | var_0 = var_2                           |  |
                        | y#1 = (((long) v#2) * x#2) / u#2 | -+                       | var_1 = var_3                           | -+
                        +----------------------------------+                          +-----------------------------------------+
     """
@@ -1030,14 +1030,13 @@ def test_graph_with_input_arguments_more_variable_types_minimization(graph_with_
                 argument1,
                 BinaryOperation(OperationType.plus, [BinaryOperation(OperationType.minus, [argument1, argument2]), Constant(0x1)]),
             ),
-            Assignment(variable[0], argument1),
-            Assignment(argument1, Constant(0x1)),
+            Assignment(variable[0], Constant(0x1)),
             Assignment(variable[1], Constant(0x1)),
         ]
-        and nodes[5].instructions == [Branch(Condition(OperationType.less_or_equal, [argument1, argument2]))]
+        and nodes[5].instructions == [Branch(Condition(OperationType.less_or_equal, [variable[0], argument2]))]
         and nodes[6].instructions
         == [
-            Assignment(variable[2], BinaryOperation(OperationType.plus, [argument1, Constant(0x1)])),
+            Assignment(variable[2], BinaryOperation(OperationType.plus, [variable[0], Constant(0x1)])),
             Assignment(
                 variable[3],
                 BinaryOperation(
@@ -1045,13 +1044,13 @@ def test_graph_with_input_arguments_more_variable_types_minimization(graph_with_
                     [
                         BinaryOperation(
                             OperationType.multiply,
-                            [UnaryOperation(OperationType.cast, [variable[0]], vartype=Integer.int64_t()), variable[1]],
+                            [UnaryOperation(OperationType.cast, [argument1], vartype=Integer.int64_t()), variable[1]],
                         ),
-                        argument1,
+                        variable[0],
                     ],
                 ),
             ),
-            Assignment(argument1, variable[2]),
+            Assignment(variable[0], variable[2]),
             Assignment(variable[1], variable[3]),
         ]
         and nodes[7].instructions == [Return([variable[1]])]
@@ -1611,8 +1610,8 @@ def test_graph_with_input_arguments_more_variable_types_lift_minimal(graph_with_
                     |    v                                                           +-----------------------------------------+       |
                     |  +----------------------------------+                          |                   4.                    |       |
                     |  |                4.                |                          | arg1 = (arg1 - arg2) + 0x1              |       |
-                    |  | arg2#4 = ϕ(arg2#2,arg2#3)        |                          | var_0 = arg1                            |       |
-                    +> | v#1 = (arg1#0 - arg2#4) + 0x1    |                          | arg1 = 0x1                              |       |
+                    |  | arg2#4 = ϕ(arg2#2,arg2#3)        |                          | var_0 = 0x1                             |       |
+                    +> | v#1 = (arg1#0 - arg2#4) + 0x1    |                          | var_1 = 0x1                             |       |
                        +----------------------------------+                          | var_1 = 0x1                             | <-----+
                          |                                                           +-----------------------------------------+
                          |                                                             |
@@ -1620,16 +1619,16 @@ def test_graph_with_input_arguments_more_variable_types_lift_minimal(graph_with_
     +------------+     +----------------------------------+                            v
     |            |     |                5.                |     +--------------+     +-----------------------------------------+
     |     7.     |     | u#2 = ϕ(0x1,u#5)                 |     |      7.      |     |                   5.                    |
-    | return x#2 |     | v#2 = ϕ(v#1,v#2)                 |     | return var_1 | <-- | if(arg1 <= arg2)                        | <+
+    | return x#2 |     | v#2 = ϕ(v#1,v#2)                 |     | return var_1 | <-- | if(var_0 <= arg2)                       | <+
     |            |     | x#2 = ϕ(0x1,y#1)                 |     +--------------+     +-----------------------------------------+  |
     |            | <-- | if(u#2 <= arg2#4)                | <+                         |                                          |
     +------------+     +----------------------------------+  |                         |                                          |
                          |                                   |                         v                                          |
                          |                                   |                       +-----------------------------------------+  |
                          v                                   |                       |                   6.                    |  |
-                       +----------------------------------+  |                       | var_2 = arg1 + 0x1                      |  |
-                       |                6.                |  |                       | var_3 = (((long) var_0) * var_1) / arg1 |  |
-                       | u#5 = u#2 + 0x1                  |  |                       | arg1 = var_2                            |  |
+                       +----------------------------------+  |                       | var_2 = var_0 + 0x1                     |  |
+                       |                6.                |  |                       | var_3 = (((long) arg1) * var_1) / var_0 |  |
+                       | u#5 = u#2 + 0x1                  |  |                       | var_0 = var_2                           |  |
                        | y#1 = (((long) v#2) * x#2) / u#2 | -+                       | var_1 = var_3                           | -+
                        +----------------------------------+                          +-----------------------------------------+
     """
@@ -1655,14 +1654,13 @@ def test_graph_with_input_arguments_more_variable_types_lift_minimal(graph_with_
                 argument1,
                 BinaryOperation(OperationType.plus, [BinaryOperation(OperationType.minus, [argument1, argument2]), Constant(0x1)]),
             ),
-            Assignment(variable[0], argument1),
-            Assignment(argument1, Constant(0x1)),
+            Assignment(variable[0], Constant(0x1)),
             Assignment(variable[1], Constant(0x1)),
         ]
-        and nodes[5].instructions == [Branch(Condition(OperationType.less_or_equal, [argument1, argument2]))]
+        and nodes[5].instructions == [Branch(Condition(OperationType.less_or_equal, [variable[0], argument2]))]
         and nodes[6].instructions
         == [
-            Assignment(variable[2], BinaryOperation(OperationType.plus, [argument1, Constant(0x1)])),
+            Assignment(variable[2], BinaryOperation(OperationType.plus, [variable[0], Constant(0x1)])),
             Assignment(
                 variable[3],
                 BinaryOperation(
@@ -1670,13 +1668,13 @@ def test_graph_with_input_arguments_more_variable_types_lift_minimal(graph_with_
                     [
                         BinaryOperation(
                             OperationType.multiply,
-                            [UnaryOperation(OperationType.cast, [variable[0]], vartype=Integer.int64_t()), variable[1]],
+                            [UnaryOperation(OperationType.cast, [argument1], vartype=Integer.int64_t()), variable[1]],
                         ),
-                        argument1,
+                        variable[0],
                     ],
                 ),
             ),
-            Assignment(argument1, variable[2]),
+            Assignment(variable[0], variable[2]),
             Assignment(variable[1], variable[3]),
         ]
         and nodes[7].instructions == [Return([variable[1]])]
@@ -1966,13 +1964,13 @@ def test_graph_with_phi_fct_in_head_lift_minimal1(graph_phi_fct_in_head1, variab
         len(cfg) == 2
         and nodes[0].instructions
         == [
-            Assignment(variable[2], BinaryOperation(OperationType.plus, [variable[1], Constant(10)])),
-            Assignment(variable[1], variable[0]),
-            Assignment(variable[0], variable[2]),
+            Assignment(variable[1], BinaryOperation(OperationType.plus, [variable[2], Constant(10)])),
+            Assignment(variable[2], variable[0]),
+            Assignment(variable[0], variable[1]),
         ]
         and new_nodes[0].instructions
         == [
-            Assignment(variable[0], variable[1]),  # v#1 = v#0 is a copy, so v#0 and v#1 share variable[1]
+            Assignment(variable[0], variable[2]),  # v#1 = v#0 is a copy, so v#0 and v#1 share variable[2]
         ]
     )
 
@@ -1993,11 +1991,11 @@ def test_graph_with_phi_fct_in_head_lift_minimal2(graph_phi_fct_in_head2, variab
         len(cfg) == 2
         and nodes[0].instructions
         == [
-            Assignment(variable[2], BinaryOperation(OperationType.plus, [variable[0], variable[1]])),
-            Assignment(variable[1], variable[0]),
-            Assignment(variable[0], variable[2]),
+            Assignment(variable[1], BinaryOperation(OperationType.plus, [variable[0], variable[2]])),
+            Assignment(variable[2], variable[0]),
+            Assignment(variable[0], variable[1]),
         ]
-        and new_nodes[0].instructions == []
+        and new_nodes[0].instructions == [Assignment(variable[2], variable[1])]
     )
 
     assert (

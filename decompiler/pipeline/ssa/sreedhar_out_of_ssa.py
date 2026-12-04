@@ -484,6 +484,8 @@ class SreedharOutOfSSA:
         if not self._can_merge_classes(first_class, second_class):
             return True
 
+        if len(first_class) > len(second_class):
+            first_class, second_class = second_class, first_class
         for variable in first_class:
             if not self._interference_graph.has_node(variable):
                 continue
