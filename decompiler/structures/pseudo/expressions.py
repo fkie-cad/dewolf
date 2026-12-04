@@ -233,7 +233,7 @@ class Constant(Expression[DecompiledType]):
     def __hash__(self):
         match self.value:
             case dict() | list():
-                value_hash_obj = json.dumps(self.value, sort_keys=True)
+                value_hash_obj = json.dumps(self.value, sort_keys=True, default=repr)
             case _:
                 value_hash_obj = self.value
         return hash((value_hash_obj, self._type, self._pointee))

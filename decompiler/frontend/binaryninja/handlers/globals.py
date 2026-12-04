@@ -271,6 +271,8 @@ class GlobalHandler(Handler):
                 # BNinja error case: Pointer does not point at variable in view
                 if not addr_in_section(self._view, variable.value):
                     init_value = Constant(variable.value, vartype=Integer(self._view.address_size * BYTE_SIZE, False))
+                elif self._view.get_data_var_at(variable.value) is None:  # No datavariable at dest.: extract string or raw bytes
+                    init_value, _ = self._get_unknown_pointer_value(variable, callers)
                 else:
                     init_value = self._lifter.lift(self._view.get_data_var_at(variable.value), view=self._view, callers=callers)
 
@@ -310,7 +312,7 @@ class GlobalHandler(Handler):
         for member_type in struct_type.members:
             dv = DataVariable(self._view, variable.address + member_type.offset, member_type.type, False)
             lift = self._lifter.lift(dv, view=self._view)
-            values[member_type.offset] = lift.initial_value
+            values[member_type.offset] = lift.initial_value if isinstance(lift, GlobalVariable) else lift
         return self._build_global_variable(
             variable.name, s_type, variable.address, Constant(values, s_type), parent.ssa_memory_version if parent else 0
         )

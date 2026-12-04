@@ -9,7 +9,7 @@ from copy import deepcopy
 import pytest
 from decompiler.pipeline.ssa.outofssatranslation import OutOfSsaTranslation, SSAOptions
 from decompiler.structures.graphs.cfg import BasicBlock, ControlFlowGraph, FalseCase, TrueCase, UnconditionalEdge
-from decompiler.structures.pseudo import BinaryOperation, Condition, Constant, OperationType, Variable
+from decompiler.structures.pseudo import BinaryOperation, Condition, Constant, GlobalVariable, OperationType, Variable
 from decompiler.structures.pseudo.instructions import Assignment, Branch, Phi, Return
 from decompiler.structures.pseudo.typing import Integer
 
@@ -272,3 +272,29 @@ def test_out_of_ssa_preserves_semantics(case, mode, request):
         cfg, args = builder()
         OutOfSsaTranslation().run(decompiler_task(cfg, mode, deepcopy(args)))
         assert interpret(cfg, _params(args, values, renamed=True)) == expected
+
+
+@pytest.mark.parametrize("mode", MODES, ids=lambda m: m.value)
+def test_global_gets_one_type(mode):
+    """
+    g#1 = 0x5; g#2 = g#1 + 0x1; return g#1 + g#2, where g#1 is an int and g#2 an unsigned int.
+    Both are the global g, so they get its name and one type, the type of g#1, although they interfere.
+    """
+    g1 = GlobalVariable("g", Integer.int32_t(), Constant(0, Integer.int32_t()), ssa_label=1)
+    g2 = GlobalVariable("g", Integer.uint32_t(), Constant(0, Integer.uint32_t()), ssa_label=2)
+    block = BasicBlock(
+        0,
+        [
+            Assignment(g1, Constant(5, Integer.int32_t())),
+            Assignment(g2, plus(g1, Constant(1, Integer.uint32_t()))),
+            Return([plus(g1, g2)]),
+        ],
+    )
+    cfg = ControlFlowGraph()
+    cfg.add_node(block)
+
+    OutOfSsaTranslation().run(decompiler_task(cfg, mode))
+
+    variables = [variable for instruction in block.instructions for variable in instruction.definitions + instruction.requirements]
+    assert {variable.name for variable in variables} == {"g"}
+    assert {variable.type for variable in variables} == {Integer.int32_t()}
