@@ -884,13 +884,13 @@ def test_circular_dependency_minimization(graph_circular_dependency, variable, c
                                    +-----------------------+                                      +-------------------------+
                                    |          0.           |                                      |           0.            |
                                    |   printf(0x804b00c)   |                                      |    printf(0x804b00c)    |
-                                   |     x#1 = &(y#1)      |                                      |    var_2 = &(var_0)     |
-                                   | scanf(0x804b01f, x#1) |                                      | scanf(0x804b01f, var_2) |
+                                   |     x#1 = &(y#1)      |                                      |     var_0 = &(var_4)    |
+                                   | scanf(0x804b01f, x#1) |                                      | scanf(0x804b01f, var_0) |
                                    |       y#2 = y#1       |                                      |    printf(0x804bb0c)    |
-                                   |   printf(0x804bb0c)   |                                      |    var_3 = &(var_1)     |
-                                   |     v#1 = &(z#3)      |                                      | scanf(0x804bb1f, var_3) |
+                                   |   printf(0x804bb0c)   |                                      |     var_1 = &(var_3)    |
+                                   |     v#1 = &(z#3)      |                                      | scanf(0x804bb1f, var_1) |
                                    | scanf(0x804bb1f, v#1) |                                      |                         |
-                                   +-----------------------+                                      |      var_4 = var_2      |
+                                   +-----------------------+                                      |                         |
                                      |                                                            |       var_2 = 0x1       |
                                      |                                                            +-------------------------+
                                      v                                                              |
@@ -898,7 +898,7 @@ def test_circular_dependency_minimization(graph_circular_dependency, variable, c
     |                        |     |          1.           |                                        v
     |           3.           |     |   x#2 = ϕ(x#1,v#2)    |     +--------------------------+     +-------------------------+
     | printf(0x804bb0c, x#2) |     |   v#2 = ϕ(v#1,x#2)    |     |            3.            |     |           1.            |
-    |                        |     |   u#2 = ϕ(0x1,u#1)    |     | printf(0x804bb0c, var_4) |     |                         |
+    |                        |     |   u#2 = ϕ(0x1,u#1)    |     | printf(0x804bb0c, var_0) |     |                         |
     |                        | <-- |    if(u#2 <= 0x14)    | <+  |                          | <-- |    if(var_2 <= 0x14)    | <+
     +------------------------+     +-----------------------+  |  +--------------------------+     +-------------------------+  |
                                      |                        |                                     |                          |
@@ -907,9 +907,9 @@ def test_circular_dependency_minimization(graph_circular_dependency, variable, c
                                    +-----------------------+  |                                   +-------------------------+  |
                                    |          2.           |  |                                   |           2.            |  |
                                    |    u#1 = u#2 + 0x1    | -+                                   |   var_2 = var_2 + 0x1   |  |
-                                   +-----------------------+                                      |   copy_var_4 = var_4    |  |
-                                                                                                  |      var_4 = var_3      |  |
-                                                                                                  |   var_3 = copy_var_4    | -+
+                                   +-----------------------+                                      |    copy_var_0 = var_0   |  |
+                                                                                                  |      var_0 = var_1      |  |
+                                                                                                  |    var_1 = copy_var_0   | -+
                                                                                                   +-------------------------+
     """
     nodes, _, cfg = graph_circular_dependency
@@ -917,32 +917,31 @@ def test_circular_dependency_minimization(graph_circular_dependency, variable, c
     run_out_of_ssa(cfg, SSAOptions.minimization)
 
     # variables y and z are aliased, so variable[0] and variable[1] must be aliased
-    variable[0].is_aliased = True
-    variable[1].is_aliased = True
+    variable[4].is_aliased = True
+    variable[3].is_aliased = True
 
     assert (
         nodes[0].instructions
         == [
             Assignment(ListOperation([]), Call(imp_function_symbol("printf"), [Constant(0x804B00C)])),
-            Assignment(variable[2], UnaryOperation(OperationType.address, [variable[0]], Integer.int32_t())),
-            Assignment(ListOperation([]), Call(imp_function_symbol("scanf"), [Constant(0x804B01F), variable[2]])),
+            Assignment(variable[0], UnaryOperation(OperationType.address, [variable[4]], Integer.int32_t())),
+            Assignment(ListOperation([]), Call(imp_function_symbol("scanf"), [Constant(0x804B01F), variable[0]])),
             Assignment(ListOperation([]), Call(imp_function_symbol("printf"), [Constant(0x804BB0C)])),
-            Assignment(variable[3], UnaryOperation(OperationType.address, [variable[1]], Integer.int32_t())),
-            Assignment(ListOperation([]), Call(imp_function_symbol("scanf"), [Constant(0x804BB1F), variable[3]])),
-            Assignment(variable[4], variable[2]),
+            Assignment(variable[1], UnaryOperation(OperationType.address, [variable[3]], Integer.int32_t())),
+            Assignment(ListOperation([]), Call(imp_function_symbol("scanf"), [Constant(0x804BB1F), variable[1]])),
             Assignment(variable[2], Constant(0x1)),
         ]
         and nodes[1].instructions == [Branch(Condition(OperationType.less_or_equal, [variable[2], Constant(20)]))]
         and nodes[2].instructions
         == [
             Assignment(variable[2], BinaryOperation(OperationType.plus, [variable[2], Constant(1)])),
-            Assignment(copy_variable[4], variable[4]),
-            Assignment(variable[4], variable[3]),
-            Assignment(variable[3], copy_variable[4]),
+            Assignment(copy_variable[0], variable[0]),
+            Assignment(variable[0], variable[1]),
+            Assignment(variable[1], copy_variable[0]),
         ]
         and nodes[3].instructions
         == [
-            Assignment(ListOperation([]), Call(imp_function_symbol("printf"), [Constant(0x804BB0C), variable[4]])),
+            Assignment(ListOperation([]), Call(imp_function_symbol("printf"), [Constant(0x804BB0C), variable[0]])),
         ]
     )
 
@@ -1081,10 +1080,10 @@ def test_graph_with_edge_condition_minimization(graph_with_edge_condition, varia
     nodes, cfg = graph_with_edge_condition
     run_out_of_ssa(cfg, SSAOptions.minimization)
 
-    # variables x, y and z are aliased, so variable[0], variable[1], and variable[2] must be aliased
+    # variables x, y and z are aliased, so variable[2], variable[0], and variable[1] must be aliased
+    variable[2].is_aliased = True
     variable[0].is_aliased = True
     variable[1].is_aliased = True
-    variable[2].is_aliased = True
 
     assert (
         nodes[0].instructions
@@ -1092,21 +1091,21 @@ def test_graph_with_edge_condition_minimization(graph_with_edge_condition, varia
             Assignment(ListOperation([]), Call(imp_function_symbol("printf"), [Constant("Enter your choice = ")])),
             Assignment(
                 ListOperation([]),
-                Call(imp_function_symbol("scanf"), [Constant(0x804A025), UnaryOperation(OperationType.address, [variable[0]])]),
+                Call(imp_function_symbol("scanf"), [Constant(0x804A025), UnaryOperation(OperationType.address, [variable[2]])]),
             ),
             Assignment(ListOperation([]), Call(imp_function_symbol("puts"), [Constant("Enter a number ")])),
             Assignment(
                 ListOperation([]),
-                Call(imp_function_symbol("scanf"), [Constant(0x804A025), UnaryOperation(OperationType.address, [variable[1]])]),
+                Call(imp_function_symbol("scanf"), [Constant(0x804A025), UnaryOperation(OperationType.address, [variable[0]])]),
             ),
             Assignment(ListOperation([]), Call(imp_function_symbol("puts"), [Constant("Enter a second number ")])),
             Assignment(
                 ListOperation([]),
-                Call(imp_function_symbol("scanf"), [Constant(0x804A025), UnaryOperation(OperationType.address, [variable[2]])]),
+                Call(imp_function_symbol("scanf"), [Constant(0x804A025), UnaryOperation(OperationType.address, [variable[1]])]),
             ),
-            Branch(Condition(OperationType.greater, [variable[0], Constant(0x5)])),
+            Branch(Condition(OperationType.greater, [variable[2], Constant(0x5)])),
         ]
-        and nodes[1].instructions == [IndirectBranch(variable[0])]
+        and nodes[1].instructions == [IndirectBranch(variable[2])]
         and nodes[2].instructions
         == [
             Assignment(ListOperation([]), Call(imp_function_symbol("puts"), [Constant("default !")])),
@@ -1118,7 +1117,7 @@ def test_graph_with_edge_condition_minimization(graph_with_edge_condition, varia
                 variable[3],
                 BinaryOperation(
                     OperationType.multiply,
-                    [BinaryOperation(OperationType.plus, [variable[1], Constant(0x1)]), variable[2]],
+                    [BinaryOperation(OperationType.plus, [variable[0], Constant(0x1)]), variable[1]],
                 ),
             ),
         ]
@@ -1128,7 +1127,7 @@ def test_graph_with_edge_condition_minimization(graph_with_edge_condition, varia
                 variable[3],
                 BinaryOperation(
                     OperationType.plus,
-                    [BinaryOperation(OperationType.plus, [variable[1], Constant(0x2)]), variable[2]],
+                    [BinaryOperation(OperationType.plus, [variable[0], Constant(0x2)]), variable[1]],
                 ),
             ),
         ]
@@ -1138,7 +1137,7 @@ def test_graph_with_edge_condition_minimization(graph_with_edge_condition, varia
                 variable[3],
                 BinaryOperation(
                     OperationType.minus,
-                    [variable[2], BinaryOperation(OperationType.plus, [variable[1], Constant(0x3)])],
+                    [variable[1], BinaryOperation(OperationType.plus, [variable[0], Constant(0x3)])],
                 ),
             ),
         ]
@@ -1148,7 +1147,7 @@ def test_graph_with_edge_condition_minimization(graph_with_edge_condition, varia
                 variable[3],
                 BinaryOperation(
                     OperationType.minus,
-                    [BinaryOperation(OperationType.plus, [variable[1], Constant(0x4)]), variable[2]],
+                    [BinaryOperation(OperationType.plus, [variable[0], Constant(0x4)]), variable[1]],
                 ),
             ),
         ]
@@ -1162,7 +1161,7 @@ def test_graph_with_edge_condition_minimization(graph_with_edge_condition, varia
                         Constant(2),
                         BinaryOperation(
                             OperationType.plus,
-                            [BinaryOperation(OperationType.plus, [variable[1], Constant(0x4)]), variable[2]],
+                            [BinaryOperation(OperationType.plus, [variable[0], Constant(0x4)]), variable[1]],
                         ),
                     ],
                 ),
@@ -1231,14 +1230,26 @@ def test_graph_with_phi_fct_in_head_minimization2(graph_phi_fct_in_head2, variab
     nodes, cfg = graph_phi_fct_in_head2
     run_out_of_ssa(cfg, SSAOptions.minimization)
 
-    assert len(cfg) == 1 and nodes[0].instructions == [
-        Assignment(variable[1], BinaryOperation(OperationType.plus, [variable[0], variable[1]])),
-        Assignment(copy_variable[0], variable[0]),
-        Assignment(variable[0], variable[1]),
-        Assignment(variable[1], copy_variable[0]),
+    new_nodes = [node for node in cfg.nodes if node != nodes[0]]
+
+    assert len(cfg) == 2 and nodes[0].instructions == [
+        Assignment(variable[0], BinaryOperation(OperationType.plus, [variable[1], variable[0]])),
+        Assignment(copy_variable[1], variable[1]),
+        Assignment(variable[1], variable[0]),
+        Assignment(variable[0], copy_variable[1]),
+    ]
+    # the values v#0 and v#1 of the entry are colored the other way around than u#1 and u#2, so they are swapped at the entry
+    assert new_nodes[0].instructions == [
+        Assignment(copy_variable[1], variable[1]),
+        Assignment(variable[1], variable[0]),
+        Assignment(variable[0], copy_variable[1]),
     ]
 
-    assert len(cfg.edges) == 1 and isinstance(cfg.get_edge(nodes[0], nodes[0]), UnconditionalEdge)
+    assert (
+        len(cfg.edges) == 2
+        and isinstance(cfg.get_edge(nodes[0], nodes[0]), UnconditionalEdge)
+        and isinstance(cfg.get_edge(new_nodes[0], nodes[0]), UnconditionalEdge)
+    )
 
 
 def test_graph_with_relation_minimization(graph_with_relation, variable):
@@ -1247,18 +1258,18 @@ def test_graph_with_relation_minimization(graph_with_relation, variable):
         Output:
                                             +----------------------------------+
                                             |                0.                |
-                                            |         var_3 = &(var_0)         |
+                                            |         var_3 = &(var_1)         |
                                             | __isoc99_scanf(0x804b01f, var_3) |
-                                            |    var_2 = var_0 * 0x66666667    |
-                                            |       var_2 = var_2 << 0x2       |
-                                            |          var_1 = var_0           |
+                                            |    var_0 = var_1 * 0x66666667    |
+                                            |       var_0 = var_0 << 0x2       |
+                                            |          var_2 = var_1           |
                                             +----------------------------------+
                                               |
                                               |
                                               v
     +---------------------------------+     +----------------------------------+
     |               3.                |     |                1.                |
-    | printf((var_0 - var_2) + var_1) |     |         if(var_1 > 0x9)          |
+    | printf((var_1 - var_0) + var_2) |     |         if(var_2 > 0x9)          |
     |           return 0x0            | <-- |                                  | <+
     +---------------------------------+     +----------------------------------+  |
                                               |                                   |
@@ -1266,20 +1277,20 @@ def test_graph_with_relation_minimization(graph_with_relation, variable):
                                               v                                   |
                                             +----------------------------------+  |
                                             |                2.                |  |
-                                            |    var_1 = var_1 * 0x66666667    | -+
+                                            |    var_2 = var_2 * 0x66666667    | -+
                                             +----------------------------------+
     """
     nodes, cfg = graph_with_relation
     run_out_of_ssa(cfg, SSAOptions.minimization)
-    variable[0].is_aliased = True
     variable[1].is_aliased = True
+    variable[2].is_aliased = True
     variable[3]._type = Pointer(Integer(32, True), 32)
 
     assert (
         len(cfg) == 4
         and nodes[0].instructions
         == [
-            Assignment(variable[3], UnaryOperation(OperationType.address, [variable[0]], Pointer(Integer(32, True), 32), None, False)),
+            Assignment(variable[3], UnaryOperation(OperationType.address, [variable[1]], Pointer(Integer(32, True), 32), None, False)),
             Assignment(
                 ListOperation([]),
                 Call(
@@ -1290,22 +1301,22 @@ def test_graph_with_relation_minimization(graph_with_relation, variable):
                 ),
             ),
             Assignment(
-                variable[2],
-                BinaryOperation(OperationType.multiply, [variable[0], Constant(1717986919, Integer(32, True))], Integer(64, True)),
+                variable[0],
+                BinaryOperation(OperationType.multiply, [variable[1], Constant(1717986919, Integer(32, True))], Integer(64, True)),
             ),
             Assignment(
-                variable[2],
-                BinaryOperation(OperationType.left_shift, [variable[2], Constant(2, Integer(32, True))], Integer(32, True)),
+                variable[0],
+                BinaryOperation(OperationType.left_shift, [variable[0], Constant(2, Integer(32, True))], Integer(32, True)),
             ),
-            Assignment(variable[1], variable[0]),
+            Assignment(variable[2], variable[1]),
         ]
         and nodes[1].instructions
-        == [Branch(Condition(OperationType.greater, [variable[1], Constant(9, Integer(32, True))], CustomType("bool", 1)))]
+        == [Branch(Condition(OperationType.greater, [variable[2], Constant(9, Integer(32, True))], CustomType("bool", 1)))]
         and nodes[2].instructions
         == [
             Assignment(
-                variable[1],
-                BinaryOperation(OperationType.multiply, [variable[1], Constant(1717986919, Integer(32, True))], Integer(64, True)),
+                variable[2],
+                BinaryOperation(OperationType.multiply, [variable[2], Constant(1717986919, Integer(32, True))], Integer(64, True)),
             )
         ]
         and nodes[3].instructions
@@ -1317,7 +1328,7 @@ def test_graph_with_relation_minimization(graph_with_relation, variable):
                     [
                         BinaryOperation(
                             OperationType.plus,
-                            [BinaryOperation(OperationType.minus, [variable[0], variable[2]], Integer(32, True)), variable[1]],
+                            [BinaryOperation(OperationType.minus, [variable[1], variable[0]], Integer(32, True)), variable[2]],
                             Integer(32, True),
                         ),
                     ],
@@ -1499,63 +1510,62 @@ def test_circular_dependency_lift_minimal(graph_circular_dependency, variable):
                                    +-----------------------+                                      +-------------------------+
                                    |          0.           |                                      |           0.            |
                                    |   printf(0x804b00c)   |                                      |    printf(0x804b00c)    |
-                                   |     x#1 = &(y#1)      |                                      |    var_2 = &(var_0)     |
-                                   | scanf(0x804b01f, x#1) |                                      | scanf(0x804b01f, var_2) |
+                                   |     x#1 = &(y#1)      |                                      |     var_0 = &(var_5)    |
+                                   | scanf(0x804b01f, x#1) |                                      | scanf(0x804b01f, var_0) |
                                    |       y#2 = y#1       |                                      |    printf(0x804bb0c)    |
-                                   |   printf(0x804bb0c)   |                                      |    var_3 = &(var_1)     |
-                                   |     v#1 = &(z#3)      |                                      | scanf(0x804bb1f, var_3) |
-                                   | scanf(0x804bb1f, v#1) |                                      |      var_4 = var_3      |
-                                   +-----------------------+                                      |       var_3 = 0x1       |
+                                   |   printf(0x804bb0c)   |                                      |     var_1 = &(var_4)    |
+                                   |     v#1 = &(z#3)      |                                      | scanf(0x804bb1f, var_1) |
+                                   | scanf(0x804bb1f, v#1) |                                      |       var_2 = 0x1       |
+                                   +-----------------------+                                      |                         |
                                      |                                                            +-------------------------+
                                      |                                                              |
                                      v                                                              |
     +------------------------+     +-----------------------+                                        v
     |                        |     |          1.           |     +--------------------------+     +-------------------------+
     |           3.           |     |   x#2 = ϕ(x#1,v#2)    |     |            3.            |     |           1.            |
-    | printf(0x804bb0c, x#2) |     |   v#2 = ϕ(v#1,x#2)    |     | printf(0x804bb0c, var_2) |     |                         |
-    |                        |     |   u#2 = ϕ(0x1,u#1)    |     |                          | <-- |    if(var_3 <= 0x14)    | <+
+    | printf(0x804bb0c, x#2) |     |   v#2 = ϕ(v#1,x#2)    |     | printf(0x804bb0c, var_0) |     |                         |
+    |                        |     |   u#2 = ϕ(0x1,u#1)    |     |                          | <-- |    if(var_2 <= 0x14)    | <+
     |                        | <-- |    if(u#2 <= 0x14)    | <+  +--------------------------+     +-------------------------+  |
     +------------------------+     +-----------------------+  |                                     |                          |
                                      |                        |                                     |                          |
                                      |                        |                                     v                          |
                                      v                        |                                   +-------------------------+  |
                                    +-----------------------+  |                                   |           2.            |  |
-                                   |          2.           |  |                                   |   var_3 = var_3 + 0x1   |  |
-                                   |    u#1 = u#2 + 0x1    | -+                                   |      var_5 = var_2      |  |
-                                                                                                  |      var_2 = var_4      |  |
-                                   +-----------------------+                                      |      var_4 = var_5      | -+
+                                   |          2.           |  |                                   |   var_2 = var_2 + 0x1   |  |
+                                   |    u#1 = u#2 + 0x1    | -+                                   |      var_3 = var_0      |  |
+                                                                                                  |      var_0 = var_1      |  |
+                                   +-----------------------+                                      |      var_1 = var_3      | -+
                                                                                                   +-------------------------+
     """
     nodes, _, cfg = graph_circular_dependency
     run_out_of_ssa(cfg, SSAOptions.lift_minimal)
 
     # variables y and z are aliased, so variable[0] and variable[1] must be aliased
-    variable[0].is_aliased = True
-    variable[1].is_aliased = True
+    variable[5].is_aliased = True
+    variable[4].is_aliased = True
 
     assert (
         nodes[0].instructions
         == [
             Assignment(ListOperation([]), Call(imp_function_symbol("printf"), [Constant(0x804B00C)])),
-            Assignment(variable[2], UnaryOperation(OperationType.address, [variable[0]], Integer.int32_t())),
-            Assignment(ListOperation([]), Call(imp_function_symbol("scanf"), [Constant(0x804B01F), variable[2]])),
+            Assignment(variable[0], UnaryOperation(OperationType.address, [variable[5]], Integer.int32_t())),
+            Assignment(ListOperation([]), Call(imp_function_symbol("scanf"), [Constant(0x804B01F), variable[0]])),
             Assignment(ListOperation([]), Call(imp_function_symbol("printf"), [Constant(0x804BB0C)])),
-            Assignment(variable[3], UnaryOperation(OperationType.address, [variable[1]], Integer.int32_t())),
-            Assignment(ListOperation([]), Call(imp_function_symbol("scanf"), [Constant(0x804BB1F), variable[3]])),
-            Assignment(variable[4], variable[3]),
-            Assignment(variable[3], Constant(0x1)),
+            Assignment(variable[1], UnaryOperation(OperationType.address, [variable[4]], Integer.int32_t())),
+            Assignment(ListOperation([]), Call(imp_function_symbol("scanf"), [Constant(0x804BB1F), variable[1]])),
+            Assignment(variable[2], Constant(0x1)),
         ]
-        and nodes[1].instructions == [Branch(Condition(OperationType.less_or_equal, [variable[3], Constant(20)]))]
+        and nodes[1].instructions == [Branch(Condition(OperationType.less_or_equal, [variable[2], Constant(20)]))]
         and nodes[2].instructions
         == [
-            Assignment(variable[3], BinaryOperation(OperationType.plus, [variable[3], Constant(1)])),
-            Assignment(variable[5], variable[2]),
-            Assignment(variable[2], variable[4]),
-            Assignment(variable[4], variable[5]),
+            Assignment(variable[2], BinaryOperation(OperationType.plus, [variable[2], Constant(1)])),
+            Assignment(variable[3], variable[0]),
+            Assignment(variable[0], variable[1]),
+            Assignment(variable[1], variable[3]),
         ]
         and nodes[3].instructions
         == [
-            Assignment(ListOperation([]), Call(imp_function_symbol("printf"), [Constant(0x804BB0C), variable[2]])),
+            Assignment(ListOperation([]), Call(imp_function_symbol("printf"), [Constant(0x804BB0C), variable[0]])),
         ]
     )
 
@@ -1697,10 +1707,10 @@ def test_graph_with_edge_conditions_lift_minimal(graph_with_edge_condition, vari
     nodes, cfg = graph_with_edge_condition
     run_out_of_ssa(cfg, SSAOptions.lift_minimal)
 
-    # variables x, yy and z are aliased, so variable[0], variable[1] and variable[2] must be aliased
+    # variables x, yy and z are aliased, so variable[2], variable[0] and variable[1] must be aliased
+    variable[2].is_aliased = True
     variable[0].is_aliased = True
     variable[1].is_aliased = True
-    variable[2].is_aliased = True
 
     assert (
         nodes[0].instructions
@@ -1708,21 +1718,21 @@ def test_graph_with_edge_conditions_lift_minimal(graph_with_edge_condition, vari
             Assignment(ListOperation([]), Call(imp_function_symbol("printf"), [Constant("Enter your choice = ")])),
             Assignment(
                 ListOperation([]),
-                Call(imp_function_symbol("scanf"), [Constant(0x804A025), UnaryOperation(OperationType.address, [variable[0]])]),
+                Call(imp_function_symbol("scanf"), [Constant(0x804A025), UnaryOperation(OperationType.address, [variable[2]])]),
             ),
             Assignment(ListOperation([]), Call(imp_function_symbol("puts"), [Constant("Enter a number ")])),
             Assignment(
                 ListOperation([]),
-                Call(imp_function_symbol("scanf"), [Constant(0x804A025), UnaryOperation(OperationType.address, [variable[1]])]),
+                Call(imp_function_symbol("scanf"), [Constant(0x804A025), UnaryOperation(OperationType.address, [variable[0]])]),
             ),
             Assignment(ListOperation([]), Call(imp_function_symbol("puts"), [Constant("Enter a second number ")])),
             Assignment(
                 ListOperation([]),
-                Call(imp_function_symbol("scanf"), [Constant(0x804A025), UnaryOperation(OperationType.address, [variable[2]])]),
+                Call(imp_function_symbol("scanf"), [Constant(0x804A025), UnaryOperation(OperationType.address, [variable[1]])]),
             ),
-            Branch(Condition(OperationType.greater, [variable[0], Constant(0x5)])),
+            Branch(Condition(OperationType.greater, [variable[2], Constant(0x5)])),
         ]
-        and nodes[1].instructions == [IndirectBranch(variable[0])]
+        and nodes[1].instructions == [IndirectBranch(variable[2])]
         and nodes[2].instructions
         == [
             Assignment(ListOperation([]), Call(imp_function_symbol("puts"), [Constant("default !")])),
@@ -1734,7 +1744,7 @@ def test_graph_with_edge_conditions_lift_minimal(graph_with_edge_condition, vari
                 variable[3],
                 BinaryOperation(
                     OperationType.multiply,
-                    [BinaryOperation(OperationType.plus, [variable[1], Constant(0x1)]), variable[2]],
+                    [BinaryOperation(OperationType.plus, [variable[0], Constant(0x1)]), variable[1]],
                 ),
             ),
         ]
@@ -1744,7 +1754,7 @@ def test_graph_with_edge_conditions_lift_minimal(graph_with_edge_condition, vari
                 variable[3],
                 BinaryOperation(
                     OperationType.plus,
-                    [BinaryOperation(OperationType.plus, [variable[1], Constant(0x2)]), variable[2]],
+                    [BinaryOperation(OperationType.plus, [variable[0], Constant(0x2)]), variable[1]],
                 ),
             ),
         ]
@@ -1754,7 +1764,7 @@ def test_graph_with_edge_conditions_lift_minimal(graph_with_edge_condition, vari
                 variable[3],
                 BinaryOperation(
                     OperationType.minus,
-                    [variable[2], BinaryOperation(OperationType.plus, [variable[1], Constant(0x3)])],
+                    [variable[1], BinaryOperation(OperationType.plus, [variable[0], Constant(0x3)])],
                 ),
             ),
         ]
@@ -1764,7 +1774,7 @@ def test_graph_with_edge_conditions_lift_minimal(graph_with_edge_condition, vari
                 variable[3],
                 BinaryOperation(
                     OperationType.minus,
-                    [BinaryOperation(OperationType.plus, [variable[1], Constant(0x4)]), variable[2]],
+                    [BinaryOperation(OperationType.plus, [variable[0], Constant(0x4)]), variable[1]],
                 ),
             ),
         ]
@@ -1778,7 +1788,7 @@ def test_graph_with_edge_conditions_lift_minimal(graph_with_edge_condition, vari
                         Constant(2),
                         BinaryOperation(
                             OperationType.plus,
-                            [BinaryOperation(OperationType.plus, [variable[1], Constant(0x4)]), variable[2]],
+                            [BinaryOperation(OperationType.plus, [variable[0], Constant(0x4)]), variable[1]],
                         ),
                     ],
                 ),
@@ -1902,28 +1912,28 @@ def test_aliased_name_problem(aliased_variable_z, aliased_variable_y, variable_u
 
     run_out_of_ssa(cfg, SSAOptions.lift_minimal)
 
-    variable[0].is_aliased = True
     variable[1].is_aliased = True
+    variable[0].is_aliased = True
 
     assert (
         len(cfg) == 4
         and nodes[0].instructions
         == [
             Assignment(ListOperation([]), Call(imp_function_symbol("printf"), [Constant("Enter two numbers ")])),
-            Assignment(variable[2], UnaryOperation(OperationType.address, [variable[0]])),
-            Assignment(ListOperation([]), Call(imp_function_symbol("scanf"), [Constant(0x804A025), variable[2]])),
             Assignment(variable[2], UnaryOperation(OperationType.address, [variable[1]])),
+            Assignment(ListOperation([]), Call(imp_function_symbol("scanf"), [Constant(0x804A025), variable[2]])),
+            Assignment(variable[2], UnaryOperation(OperationType.address, [variable[0]])),
             Assignment(ListOperation([]), Call(imp_function_symbol("scanf"), [Constant(0x804A025), variable[2]])),
             Assignment(variable[2], Constant(0x1)),
         ]
-        and nodes[1].instructions == [Branch(Condition(OperationType.less_or_equal, [variable[2], variable[0]]))]
+        and nodes[1].instructions == [Branch(Condition(OperationType.less_or_equal, [variable[2], variable[1]]))]
         and nodes[2].instructions
         == [
             Assignment(
-                variable[1],
+                variable[0],
                 BinaryOperation(
                     OperationType.multiply,
-                    [variable[1], variable[2]],
+                    [variable[0], variable[2]],
                 ),
             ),
             Assignment(
@@ -2003,18 +2013,18 @@ def test_graph_with_relation_lift_minimal(graph_with_relation, variable):
         Output:
                                             +----------------------------------+
                                             |                0.                |
-                                            |         var_3 = &(var_0)         |
+                                            |         var_3 = &(var_1)         |
                                             | __isoc99_scanf(0x804b01f, var_3) |
-                                            |    var_2 = var_0 * 0x66666667    |
-                                            |       var_2 = var_2 << 0x2       |
-                                            |          var_1 = var_0           |
+                                            |    var_0 = var_1 * 0x66666667    |
+                                            |       var_0 = var_0 << 0x2       |
+                                            |          var_2 = var_1           |
                                             +----------------------------------+
                                               |
                                               |
                                               v
     +---------------------------------+     +----------------------------------+
     |               3.                |     |                1.                |
-    | printf((var_0 - var_2) + var_1) |     |         if(var_1 > 0x9)          |
+    | printf((var_1 - var_0) + var_2) |     |         if(var_2 > 0x9)          |
     |           return 0x0            | <-- |                                  | <+
     +---------------------------------+     +----------------------------------+  |
                                               |                                   |
@@ -2022,20 +2032,20 @@ def test_graph_with_relation_lift_minimal(graph_with_relation, variable):
                                               v                                   |
                                             +----------------------------------+  |
                                             |                2.                |  |
-                                            |    var_1 = var_1 * 0x66666667    | -+
+                                            |    var_2 = var_2 * 0x66666667    | -+
                                             +----------------------------------+
     """
     nodes, cfg = graph_with_relation
     run_out_of_ssa(cfg, SSAOptions.lift_minimal)
-    variable[0].is_aliased = True
     variable[1].is_aliased = True
+    variable[2].is_aliased = True
     variable[3]._type = Pointer(Integer(32, True), 32)
 
     assert (
         len(cfg) == 4
         and nodes[0].instructions
         == [
-            Assignment(variable[3], UnaryOperation(OperationType.address, [variable[0]], Pointer(Integer(32, True), 32), None, False)),
+            Assignment(variable[3], UnaryOperation(OperationType.address, [variable[1]], Pointer(Integer(32, True), 32), None, False)),
             Assignment(
                 ListOperation([]),
                 Call(
@@ -2046,22 +2056,22 @@ def test_graph_with_relation_lift_minimal(graph_with_relation, variable):
                 ),
             ),
             Assignment(
-                variable[2],
-                BinaryOperation(OperationType.multiply, [variable[0], Constant(1717986919, Integer(32, True))], Integer(64, True)),
+                variable[0],
+                BinaryOperation(OperationType.multiply, [variable[1], Constant(1717986919, Integer(32, True))], Integer(64, True)),
             ),
             Assignment(
-                variable[2],
-                BinaryOperation(OperationType.left_shift, [variable[2], Constant(2, Integer(32, True))], Integer(32, True)),
+                variable[0],
+                BinaryOperation(OperationType.left_shift, [variable[0], Constant(2, Integer(32, True))], Integer(32, True)),
             ),
-            Assignment(variable[1], variable[0]),
+            Assignment(variable[2], variable[1]),
         ]
         and nodes[1].instructions
-        == [Branch(Condition(OperationType.greater, [variable[1], Constant(9, Integer(32, True))], CustomType("bool", 1)))]
+        == [Branch(Condition(OperationType.greater, [variable[2], Constant(9, Integer(32, True))], CustomType("bool", 1)))]
         and nodes[2].instructions
         == [
             Assignment(
-                variable[1],
-                BinaryOperation(OperationType.multiply, [variable[1], Constant(1717986919, Integer(32, True))], Integer(64, True)),
+                variable[2],
+                BinaryOperation(OperationType.multiply, [variable[2], Constant(1717986919, Integer(32, True))], Integer(64, True)),
             )
         ]
         and nodes[3].instructions
@@ -2073,7 +2083,7 @@ def test_graph_with_relation_lift_minimal(graph_with_relation, variable):
                     [
                         BinaryOperation(
                             OperationType.plus,
-                            [BinaryOperation(OperationType.minus, [variable[0], variable[2]], Integer(32, True)), variable[1]],
+                            [BinaryOperation(OperationType.minus, [variable[1], variable[0]], Integer(32, True)), variable[2]],
                             Integer(32, True),
                         ),
                     ],

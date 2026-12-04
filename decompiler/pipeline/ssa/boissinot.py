@@ -2,7 +2,7 @@
 
 from collections import defaultdict
 from contextlib import contextmanager
-from itertools import combinations, product
+from itertools import combinations
 from typing import DefaultDict, Dict, Iterator, List, Optional, Set
 
 from decompiler.pipeline.commons.livenessanalysis import LivenessAnalysis
@@ -317,9 +317,12 @@ class Boissinot:
         for copy in self._get_copy_assignments(basic_blocks):
             destination_class = variable_classes[copy.destination]
             value_class = variable_classes[copy.value]
-            if destination_class is not value_class and not self._interference_graph.are_interfering(*destination_class, *value_class):
-                if self._can_be_merged(destination_class, value_class):
-                    self._merge_classes(variable_classes, destination_class, value_class)
+            if (
+                destination_class is not value_class
+                and self._can_be_merged(destination_class, value_class)
+                and not self._interference_graph.classes_interfere(destination_class, value_class)
+            ):
+                self._merge_classes(variable_classes, destination_class, value_class)
 
     def _share_copies(self, variable_classes: DefaultDict[Variable, List[Variable]], basic_blocks: List[BasicBlock]) -> None:
         """
@@ -370,7 +373,7 @@ class Boissinot:
         # Under strict SSA the live ranges intersect iff one variable is live right after the definition of the other
         if variable_2 not in live_after_definition[variable_1] and variable_1 not in live_after_definition[variable_2]:
             return False
-        if self._interference_graph.are_interfering(*class_1, *class_2):
+        if self._interference_graph.classes_interfere(class_1, class_2):
             return False
 
         self._merge_classes(variable_classes, class_1, class_2)
@@ -388,8 +391,10 @@ class Boissinot:
                     yield instruction
 
     def _can_be_merged(self, first_class: List[Variable], second_class: List[Variable]) -> bool:
-        """Returns True if every variable of the first class can be in the same class as every variable of the second class."""
-        return all(can_be_in_same_class(first, second) for first, second in product(first_class, second_class))
+        """Returns True if every variable of the first class can be in the same class as every variable of the second class.
+        The variables of a class can all be in the same class and can_be_in_same_class is an equivalence relation, so it suffices to
+        compare one variable of each class."""
+        return can_be_in_same_class(first_class[0], second_class[0])
 
     def _merge_classes(
         self, variable_classes: DefaultDict[Variable, List[Variable]], first_class: List[Variable], second_class: List[Variable]

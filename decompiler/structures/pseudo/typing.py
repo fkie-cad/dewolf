@@ -3,10 +3,19 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, fields, replace
 from typing import Tuple, TypeVar
 
 _T = TypeVar("_T", bound="Type")
+
+
+def _cached_hash(self: Type) -> int:
+    """Return the hash of the fields of the type. Types are immutable, so we compute it only once and store it in the object."""
+    try:
+        return self.__dict__["_hash"]
+    except KeyError:
+        object.__setattr__(self, "_hash", hash(tuple(getattr(self, field.name) for field in fields(self))))
+        return self.__dict__["_hash"]
 
 
 @dataclass(frozen=True, order=True)
@@ -14,6 +23,14 @@ class Type(ABC):
     """Base interface for all type classes."""
 
     size: int
+
+    __hash__ = _cached_hash
+
+    def __getstate__(self):
+        """The cached hash is not pickled, because the hash of a string differs between processes."""
+        state = dict(self.__dict__)
+        state.pop("_hash", None)
+        return state
 
     @property
     def is_boolean(self) -> bool:
@@ -33,6 +50,8 @@ class Type(ABC):
 class UnknownType(Type):
     """Represent an unknown type, mostly utilized for testing purposes."""
 
+    __hash__ = _cached_hash  # explicitly set, otherwise @dataclass generates an uncached __hash__
+
     def __init__(self, size: int = 0):
         """Create a type with size 0."""
         object.__setattr__(self, "size", size)
@@ -45,6 +64,8 @@ class UnknownType(Type):
 @dataclass(frozen=True, order=True)
 class Integer(Type):
     """Type for values representing numbers."""
+
+    __hash__ = _cached_hash  # explicitly set, otherwise @dataclass generates an uncached __hash__
 
     signed: bool = False
 
@@ -125,6 +146,8 @@ class Integer(Type):
 class Float(Type):
     """Class representing the type of a floating point number as defined in IEEE 754."""
 
+    __hash__ = _cached_hash  # explicitly set, otherwise @dataclass generates an uncached __hash__
+
     SIZE_TYPES = {8: "quarter", 16: "half", 32: "float", 64: "double", 80: "long double", 128: "quadruple", 256: "octuple"}
 
     @classmethod
@@ -145,6 +168,8 @@ class Float(Type):
 @dataclass(frozen=True, order=True)
 class Pointer(Type):
     """Class representing types based on being pointers on other types."""
+
+    __hash__ = _cached_hash  # explicitly set, otherwise @dataclass generates an uncached __hash__
 
     type: Type
 
@@ -169,6 +194,8 @@ class Pointer(Type):
 class ArrayType(Type):
     """Class representing arrays."""
 
+    __hash__ = _cached_hash  # explicitly set, otherwise @dataclass generates an uncached __hash__
+
     type: Type
     elements: int
 
@@ -190,6 +217,8 @@ class ArrayType(Type):
 @dataclass(frozen=True, order=True)
 class CustomType(Type):
     """Class representing a non-basic type."""
+
+    __hash__ = _cached_hash  # explicitly set, otherwise @dataclass generates an uncached __hash__
 
     text: str
 
@@ -225,6 +254,8 @@ class CustomType(Type):
 
 @dataclass(frozen=True, order=True)
 class FunctionTypeDef(Type):
+    __hash__ = _cached_hash  # explicitly set, otherwise @dataclass generates an uncached __hash__
+
     return_type: Type
     parameters: Tuple[Type, ...]
 
