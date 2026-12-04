@@ -28,6 +28,7 @@ class VariableHandler(Handler):
     def __init__(self, lifter):
         super().__init__(lifter)
         self._aliased_vars: Dict[int, Set[bVariable]] = {}  # function start -> its aliased variables
+        self._storage_definitions: Dict[int, Dict[Tuple[str, int, int], SSAVariable]] = {}  # function start -> defined ssa variables
 
     def register(self):
         """Register the handler at the parent lifter."""
@@ -71,6 +72,7 @@ class VariableHandler(Handler):
 
     def lift_variable_ssa(self, variable: SSAVariable, is_aliased: bool = False, **kwargs) -> Variable:
         """Lift the given ssa variable by its name and its current version, stamping its provenance (see _variable_provenance)."""
+        variable = self._defining_ssa_variable(variable)
         return Variable(
             variable.var.name,
             self._lifter.lift(variable.var.type),
@@ -78,6 +80,34 @@ class VariableHandler(Handler):
             is_aliased=is_aliased,
             provenance=self._variable_provenance(variable.var, variable),
         )
+
+    def _defining_ssa_variable(self, variable: SSAVariable) -> SSAVariable:
+        """Return the ssa variable whose definition holds the value of the given ssa variable.
+
+        Binary Ninja numbers the SSA versions per storage location. When it splits a storage into several variables,
+        a version may only be defined under the name of another variable of the same storage,
+        e.g. rax_15#22 = f() and the use rax_16#22. Such a use refers to that definition.
+        """
+        try:
+            definitions = self._definitions_by_storage(variable.var.function)
+            key = (variable.var.source_type.name, variable.var.storage, variable.version)
+        except Exception:
+            return variable
+        if self._is_aliased(variable.var):
+            return variable
+        return definitions.get(key, variable)
+
+    def _definitions_by_storage(self, function) -> Dict[Tuple[str, int, int], SSAVariable]:
+        """Map (source type, storage, version) to the defined non-aliased ssa variable of the function."""
+        if function.start not in self._storage_definitions:
+            ssa = function.mlil.ssa_form
+            aliased = self._aliased(function)
+            self._storage_definitions[function.start] = {
+                (v.var.source_type.name, v.var.storage, v.version): v
+                for v in ssa.ssa_vars
+                if v.var not in aliased and ssa.get_ssa_var_definition(v) is not None
+            }
+        return self._storage_definitions[function.start]
 
     def _variable_provenance(self, bnv: bVariable, ssa_variable: Optional[SSAVariable] = None) -> Optional[VariableProvenance]:
         """Build provenance (storage location + DWARF source name) from a Binary Ninja variable.
