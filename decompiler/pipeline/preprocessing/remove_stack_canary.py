@@ -89,13 +89,21 @@ class RemoveStackCanary(PipelineStage):
     def _remove_empty_block_between(self, node: BasicBlock) -> None:
         """
         Removes empty nodes between stack fail and branch recursively.
+        A non-empty node is removed as well if it is only reached by a failed canary check and only leads to stack fail.
         """
-        if not node.is_empty():
+        if not node.is_empty() and not self._only_on_failed_canary_path(node):
             self._patch_branch_condition(node)
             return
         for pred in self._cfg.get_predecessors(node):
             self._remove_empty_block_between(pred)
         self._cfg.remove_node(node)
+
+    def _only_on_failed_canary_path(self, node: BasicBlock) -> bool:
+        """
+        Check if node is reached by a failed canary check and has only one successor (towards stack fail),
+        i.e., it is only executed on the fail path.
+        """
+        return self._cfg.out_degree(node) == 1 and self._reached_by_failed_canary_check(node)
 
     def _patch_branch_condition(self, node: BasicBlock) -> None:
         """
