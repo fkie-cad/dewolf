@@ -2,7 +2,7 @@ from decompiler.pipeline.preprocessing import RemoveStackCanary
 from decompiler.structures.graphs.cfg import BasicBlock, ControlFlowGraph, FalseCase, TrueCase, UnconditionalEdge
 from decompiler.structures.pseudo.expressions import Constant, ImportedFunctionSymbol, Variable
 from decompiler.structures.pseudo.instructions import Assignment, Branch, Return
-from decompiler.structures.pseudo.operations import Call, Condition, ListOperation, OperationType
+from decompiler.structures.pseudo.operations import BinaryOperation, Call, Condition, ListOperation, OperationType, UnaryOperation
 from decompiler.task import DecompilerTask
 from decompiler.util.options import Options
 
@@ -496,3 +496,58 @@ def test_multiple_returns_multiple_empty_blocks_one_stackcheck():
     assert isinstance(cfg.get_edge(n2, n4), FalseCase)
     assert isinstance(cfg.get_edge(n3, n10), UnconditionalEdge)
     assert isinstance(cfg.get_edge(n4, n5), UnconditionalEdge)
+
+
+def test_one_branch_non_empty_block_only_reached_by_failed_canary_check():
+    """
+    The block between the canary check and __stack_chk_fail is not empty, but it is only reached if the canary check fails.
+    Thus, it is removed together with the __stack_chk_fail block (seen in addpart:strtold_or_err).
+                        +-----------------------------+
+                        |             0.              |
+                        +-----------------------------+
+                            |
+                            |
+                            v
+        +------------+     +-----------------------------+
+        |     2.     |     |             1.              |
+        | return 0x0 | <-- |  temp = *(fsbase + 0x28)    |
+        |            |     |  if(canary == temp)         |
+        +------------+     +-----------------------------+
+                            |
+                            |
+                            v
+                        +-----------------------------+
+                        |             3.              |
+                        |          x_0 = y_0          |
+                        +-----------------------------+
+                            |
+                            |
+                            v
+                        +-----------------------------+
+                        |             4.              |
+                        |     __stack_chk_fail()      |
+                        +-----------------------------+
+    """
+    fs_canary = UnaryOperation(OperationType.dereference, [BinaryOperation(OperationType.plus, [Variable("fsbase"), Constant(0x28)])])
+    cfg = ControlFlowGraph()
+    cfg.add_nodes_from(
+        [
+            n0 := BasicBlock(0, instructions=[]),
+            n1 := BasicBlock(
+                1,
+                instructions=[
+                    load := Assignment(Variable("temp"), fs_canary),
+                    Branch(Condition(OperationType.equal, [Variable("canary"), Variable("temp")])),
+                ],
+            ),
+            n2 := BasicBlock(2, instructions=[Return([Constant(0)])]),
+            n3 := BasicBlock(3, instructions=[Assignment(Variable("x_0"), Variable("y_0"))]),
+            n4 := BasicBlock(4, instructions=[Assignment(ListOperation([]), Call(ImportedFunctionSymbol("__stack_chk_fail", 0), []))]),
+        ]
+    )
+    cfg.add_edges_from([UnconditionalEdge(n0, n1), TrueCase(n1, n2), FalseCase(n1, n3), UnconditionalEdge(n3, n4)])
+    _run_remove_stack_canary(cfg)
+    assert set(cfg) == {n0, n1, n2}
+    assert n1.instructions == [load]
+    assert isinstance(cfg.get_edge(n0, n1), UnconditionalEdge)
+    assert isinstance(cfg.get_edge(n1, n2), UnconditionalEdge)
