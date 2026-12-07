@@ -91,7 +91,7 @@ class VariableHandler(Handler):
         try:
             definitions = self._definitions_by_storage(variable.var.function)
             key = (variable.var.source_type.name, variable.var.storage, variable.version)
-        except Exception:
+        except AttributeError:  # variables without a function or ssa form, e.g. in tests
             return variable
         if self._is_aliased(variable.var):
             return variable
