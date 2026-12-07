@@ -9,7 +9,9 @@ import binaryninja
 from binaryninja import BinaryView
 from binaryninja.types import SymbolType
 from decompiler.frontend.binaryninja.rust_string_detection import RustStringDetection
+from decompiler.structures.pseudo import Assignment, GlobalVariable
 from decompiler.task import DecompilerTask
+from decompiler.util.name_inheritance import iter_variable_occurrences
 from decompiler.util.options import Options
 
 from ..frontend import Frontend
@@ -85,11 +87,39 @@ class BinaryninjaFrontend(Frontend):
             task.function_parameter_locations = self._parameter_locations(function)
             task.complex_types = parser.complex_types
             task.source_names.aliased_versions = lifter.aliased_version_provenances(function)
+            self.rename_locals_named_like_globals(task)
         except Exception as e:
             task.fail("Function lifting", e)
 
             if task.options.getboolean("pipeline.debug", fallback=False):
                 raise e
+
+    @staticmethod
+    def rename_locals_named_like_globals(task: DecompilerTask):
+        """
+        Rename each local variable that has the name of a global variable of the function to <name>_local.
+
+        The pipeline identifies variables by their name, but Binary Ninja may name a local variable like a global one
+        (e.g. the register passed as parameter gid to setegid is named gid, also if there is a global variable gid).
+        """
+        global_names = {
+            variable.name for variable in iter_variable_occurrences(task.cfg.instructions) if isinstance(variable, GlobalVariable)
+        }
+        for instruction in task.cfg.instructions:
+            for variable in set(iter_variable_occurrences([instruction])):
+                if not isinstance(variable, GlobalVariable) and variable.name in global_names:
+                    replacement = variable.copy(name=f"{variable.name}_local")
+                    instruction.substitute(variable, replacement)
+                    if isinstance(instruction, Assignment):  # Phi.substitute does not replace the destination
+                        instruction.rename_destination(variable, replacement)
+        task.function_parameters = [
+            parameter.copy(name=f"{parameter.name}_local") if parameter.name in global_names else parameter
+            for parameter in task.function_parameters
+        ]
+        task.source_names.aliased_versions = {
+            (f"{name}_local" if name in global_names else name, version): provenance
+            for (name, version), provenance in task.source_names.aliased_versions.items()
+        }
 
     def _parameter_locations(self, function: binaryninja.function.Function) -> List[str | None]:
         """
