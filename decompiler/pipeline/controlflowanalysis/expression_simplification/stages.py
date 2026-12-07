@@ -21,7 +21,7 @@ from decompiler.pipeline.controlflowanalysis.expression_simplification.rules.sub
 from decompiler.pipeline.controlflowanalysis.expression_simplification.rules.term_order import TermOrder
 from decompiler.pipeline.stage import PipelineStage
 from decompiler.structures.ast.ast_nodes import CodeNode
-from decompiler.structures.pseudo import Instruction, Operation
+from decompiler.structures.pseudo import Assignment, Instruction, Operation
 from decompiler.structures.visitors.substitute_visitor import SubstituteVisitor
 from decompiler.task import DecompilerTask
 from decompiler.util.name_inheritance import PropagatedValueRegistry, source_name_state
@@ -98,6 +98,8 @@ class _ExpressionSimplificationBase(PipelineStage, ABC):
                     break
                 if not isinstance(expression, Operation):
                     break
+                if cls._is_protected_destination(instruction, expression):
+                    break
 
                 try:
                     substitutions = rule.apply(expression)
@@ -143,6 +145,11 @@ class _ExpressionSimplificationBase(PipelineStage, ABC):
 
         return iteration_count
 
+    @classmethod
+    def _is_protected_destination(cls, instruction: Instruction, expression: Operation) -> bool:
+        """Check whether the given expression must not be simplified because it is the destination of the instruction."""
+        return False
+
 
 class ExpressionSimplificationCfg(_ExpressionSimplificationBase):
     """
@@ -153,6 +160,14 @@ class ExpressionSimplificationCfg(_ExpressionSimplificationBase):
 
     def _get_instructions(self, task: DecompilerTask) -> list[Instruction]:
         return list(task.graph.instructions)
+
+    @classmethod
+    def _is_protected_destination(cls, instruction: Instruction, expression: Operation) -> bool:
+        """
+        The CFG is in SSA form, so the destination of an assignment is not simplified as a whole:
+        `*(&(v#2)) = x` must stay a write through memory, because `v#2 = x` would be a second definition of v#2.
+        """
+        return isinstance(instruction, Assignment) and expression is instruction.destination
 
 
 class ExpressionSimplificationAst(_ExpressionSimplificationBase):
