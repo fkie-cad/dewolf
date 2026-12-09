@@ -48,6 +48,10 @@ class ExpressionPropagationBase(PipelineStage, ABC):
         self._def_map: DefMap
         self._pointers_info: Optional[Pointers] = None
         self._blocks_map: Optional[DefaultDict[str, Set]] = None
+        # assignments that define an aliased variable, by variable name
+        self._aliased_definitions: DefaultDict[str, List[Assignment]] = defaultdict(list)
+        # relations by the name of their destination
+        self._relations: DefaultDict[str, List[Relation]] = defaultdict(list)
         self._cfg: Optional[ControlFlowGraph] = None
         # to collect aliased variables that should be propagated in a separate round after everything else
         # is propagated. For more details, see _is_aliased_postponed_for_propagation method.
@@ -121,11 +125,19 @@ class ExpressionPropagationBase(PipelineStage, ABC):
         self._def_map = DefMap()
         self._use_map = UseMap()
         self._blocks_map = defaultdict(set)
+        self._aliased_definitions = defaultdict(list)
+        self._relations = defaultdict(list)
         for basic_block in cfg.nodes:
             for index, instruction in enumerate(basic_block.instructions):
                 self._blocks_map[str(instruction)].add((basic_block, index))
                 self._use_map.add(instruction)
                 self._def_map.add(instruction)
+                if isinstance(instruction, Assignment):
+                    # definitions also covers a partial write such as (4: ) var_58#10 = 0x0
+                    for name in {defined.name for defined in instruction.definitions if self._is_aliased_variable(defined)}:
+                        self._aliased_definitions[name].append(instruction)
+                elif isinstance(instruction, Relation):
+                    self._relations[instruction.destination.name].append(instruction)
 
     def _update_block_map(self, old_instr_str: str, new_instr_str: str, basic_block: BasicBlock, index: int):
         """Do nothing if EP, EPM re-implements this method to update the map when instructions change"""
@@ -450,14 +462,8 @@ class ExpressionPropagationBase(PipelineStage, ABC):
 
     def _get_dangerous_relations_between_definition_and_target(self, alias_variable: Variable) -> Set[Relation]:
         """Return all relations of the alias variable."""
-        relations = set()
-        # Collect all relations for alias_variable ignoring SSA
-        for basic_block in self._cfg:
-            for instruction in basic_block:
-                if isinstance(instruction, Relation) and instruction.destination.name == alias_variable.name:
-                    relations.add(instruction)
-
-        return relations
+        # all relations for alias_variable ignoring SSA, collected in _initialize_maps
+        return set(self._relations.get(alias_variable.name, ()))
 
     def _get_dangerous_redefinitions_of_aliased_variable(self, aliased_variable: Variable, definition: Assignment) -> Set[Assignment]:
         """
@@ -477,12 +483,9 @@ class ExpressionPropagationBase(PipelineStage, ABC):
         :return: set of assignments that redefine the aliased variable
         """
         redefinitions = set()
-        for instruction in self._cfg.instructions:
-            if not isinstance(instruction, Assignment) or instruction is definition:
+        for instruction in self._aliased_definitions.get(aliased_variable.name, []):
+            if instruction is definition or self._is_aliased_redefinition(aliased_variable, instruction):
                 continue
-            if self._is_aliased_redefinition(aliased_variable, instruction):
-                continue
-            # definitions also covers a partial write such as (4: ) var_58#10 = 0x0
             if any(
                 self._is_aliased_variable(defined)
                 and defined.name == aliased_variable.name
