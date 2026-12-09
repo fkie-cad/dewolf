@@ -56,6 +56,36 @@ def test_contraction_propagation():
     assert node.instructions == [_assign(_cast(Integer.int8_t(), x[0], contraction=True), y[0]), _assign(_deref(z[0]), y[0])]
 
 
+def test_contraction_not_propagated_past_write_to_dereferenced_value():
+    """
+    The contraction must pass the same checks as any other propagation: here the value is read from memory and the
+    memory is overwritten before the use (trek::abandon, -O2).
+    +-----------------------+
+    |          0.           |
+    | (1: ) x#0 = *(y#0)    |
+    |     *(y#0) = 0        |
+    | z#0 = (1: ) x#0       | <- *(y#0) must not be propagated here or further
+    |     return z#0        |
+    +-----------------------+
+    """
+    x = vars("x", 1)
+    y = vars("y", 1)
+    z = vars("z", 1)
+    instructions = [
+        _assign(_cast(Integer.int8_t(), x[0], contraction=True), _deref(y[0])),
+        _assign(_deref(y[0]), Constant(0)),
+        _assign(z[0], _cast(Integer.int8_t(), x[0], contraction=True)),
+        _ret(z[0]),
+    ]
+    cfg = ControlFlowGraph()
+    cfg.add_node(BasicBlock(0, [instruction.copy() for instruction in instructions]))
+    _run_expression_propagation(cfg)
+    node = [n for n in cfg.nodes][0]
+    assert node.instructions[:2] == instructions[:2]
+    # the value read before the store must not be read again after it
+    assert all(_deref(y[0]) not in instruction.subexpressions() for instruction in node.instructions[2:])
+
+
 def test_copy_assignments_always_propagated_regardless_of_limit_1():
     """
     +---------------+

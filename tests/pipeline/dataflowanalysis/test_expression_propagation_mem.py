@@ -1047,6 +1047,90 @@ def test_dangerous_relation_in_between():
     assert _graphs_equal(in_cfg, out_cfg)
 
 
+def _graph_with_address_of_aliased_variable(between: List) -> Tuple[ControlFlowGraph, List]:
+    """
+    rsi#7 = &(var_48#15)
+    <between>
+    setitimer(0, rsi#7, 0)
+    var_48#17 -> var_48#16
+    return var_48#17
+    """
+    rsi = vars("rsi", 8, type=Pointer(int32))
+    var_48 = vars("var_48", 18, aliased=True)
+    instructions = [
+        _assign(rsi[7], _addr(var_48[15])),
+        *between,
+        _call("setitimer", [], [Constant(0), rsi[7], Constant(0)]),
+        Relation(var_48[17], var_48[16]),
+        _ret(var_48[17]),
+    ]
+    cfg = ControlFlowGraph()
+    cfg.add_node(BasicBlock(0, [instruction.copy() for instruction in instructions]))
+    return cfg, instructions
+
+
+def test_address_of_aliased_variable_not_propagated_past_redefinition():
+    """
+    Propagating rsi#7 past the redefinition var_48#16 = *(rax#10) would make var_48#15 and var_48#16 interfere,
+    although out-of-SSA must give them the same name (atc::gettoken, -O2).
+    """
+    rax = vars("rax", 11, type=Pointer(int32))
+    var_48 = vars("var_48", 18, aliased=True)
+    cfg, instructions = _graph_with_address_of_aliased_variable([_assign(var_48[16], _deref(rax[10]))])
+    _run_expression_propagation(cfg)
+    call = [n for n in cfg.nodes][0].instructions[2]
+    assert call == instructions[2]
+
+
+def test_address_of_aliased_variable_propagated_past_copy_of_aliased_variable():
+    """A copy var_48#16 = var_48#15 does not change the value, so rsi#7 = &(var_48#15) is still propagated."""
+    var_48 = vars("var_48", 18, aliased=True)
+    cfg, instructions = _graph_with_address_of_aliased_variable([_assign(var_48[16], var_48[15])])
+    _run_expression_propagation(cfg)
+    call = [n for n in cfg.nodes][0].instructions[2]
+    assert call == _call("setitimer", [], [Constant(0), _addr(var_48[15]), Constant(0)])
+
+
+def test_address_of_aliased_variable_propagated_without_redefinition():
+    """Without anything in between, rsi#7 = &(var_48#15) is propagated as before."""
+    var_48 = vars("var_48", 18, aliased=True)
+    cfg, instructions = _graph_with_address_of_aliased_variable([])
+    _run_expression_propagation(cfg)
+    call = [n for n in cfg.nodes][0].instructions[1]
+    assert call == _call("setitimer", [], [Constant(0), _addr(var_48[15]), Constant(0)])
+
+
+def test_address_not_propagated_past_relation_after_noop_substitution_into_relation():
+    """
+    Substituting y#1 = 0x0 into the relation y#2 -> y#1 does nothing. The relation must still block propagating
+    p#1 = &(y#1) past it into the next block (lua::luaK_posfix, -O2: the relation was dropped from the block map).
+    +-----------------+
+    |       0.        |
+    |   y#1 = 0x0     |
+    |  p#1 = &(y#1)   |
+    |   y#2 -> y#1    |
+    +-----------------+
+             |
+    +-----------------+
+    |       1.        |
+    |    func(p#1)    | <- must not become func(&(y#1))
+    |   return y#2    |
+    +-----------------+
+    """
+    y = vars("y", 3, aliased=True)
+    p = vars("p", 2, type=Pointer(int32))
+    cfg = ControlFlowGraph()
+    cfg.add_nodes_from(
+        [
+            n0 := BasicBlock(0, [_assign(y[1], Constant(0)), _assign(p[1], _addr(y[1])), Relation(y[2], y[1])]),
+            n1 := BasicBlock(1, [_call("func", [], [p[1]]), _ret(y[2])]),
+        ]
+    )
+    cfg.add_edge(UnconditionalEdge(n0, n1))
+    _run_expression_propagation(cfg)
+    assert n1.instructions[0] == _call("func", [], [p[1]])
+
+
 def _graph_with_dangerous_relation_between():
     in_cfg = ControlFlowGraph()
     x = vars("x", 2, aliased=False)

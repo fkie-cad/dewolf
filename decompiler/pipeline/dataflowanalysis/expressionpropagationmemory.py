@@ -68,7 +68,10 @@ class ExpressionPropagationMemory(ExpressionPropagationBase):
         Update blocks map if instruction is changed:
         for old instruction string, remove basic block - index pair
         for new instruction string, add basic block - index pair
+        Nothing changes if the instruction string stayed the same, e.g. when substituting into a relation (a no-op).
         """
+        if old_instr_str == new_instr_str:
+            return
         self._blocks_map[new_instr_str].add((basic_block, index))
         if (basic_block, index) in self._blocks_map[old_instr_str]:
             self._blocks_map[old_instr_str].remove((basic_block, index))
