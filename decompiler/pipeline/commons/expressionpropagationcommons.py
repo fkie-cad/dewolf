@@ -89,8 +89,9 @@ class ExpressionPropagationBase(PipelineStage, ABC):
                 for var in instruction.requirements:
                     if var_definition := self._def_map.get(var):
                         if self._definition_can_be_propagated_into_target(var_definition, instruction):
+                            before = str(instruction)
                             self._substitute_by_definition_value(instruction, var, var_definition)
-                            self._update_block_map(old, str(instruction), basic_block, index)
+                            self._update_block_map(before, str(instruction), basic_block, index)
                             self._update_use_map(var, instruction)
                             if not is_changed:
                                 is_changed = old != str(instruction)
@@ -155,6 +156,8 @@ class ExpressionPropagationBase(PipelineStage, ABC):
             if self._is_variable_contraction(subexpr):
                 if definition := self._def_map.get(subexpr.operand):
                     if isinstance(definition, Assignment) and self._is_address_assignment(definition):
+                        continue
+                    if not self._definition_can_be_propagated_into_target(definition, instruction):
                         continue
                     defined_contraction, value = definition.destination, definition.value
                     if subexpr == defined_contraction:
@@ -356,7 +359,7 @@ class ExpressionPropagationBase(PipelineStage, ABC):
         """
         Tests for definition containing aliased if a modification of the aliased value is possible, i.e.
         via its pointer (ptr = &aliased) or via use of its reference (aka address) in function calls
-        or if a relation is in between.
+        or if a relation or a redefinition of the aliased variable is in between.
 
         :return: true if a modification of the aliased value is possible (hence, the propagation should be avoided) false otherwise
         """
@@ -364,7 +367,8 @@ class ExpressionPropagationBase(PipelineStage, ABC):
             dangerous_address_uses = self._get_dangerous_uses_of_variable_address(aliased_variable)
             dangerous_pointer_uses = self._get_dangerous_uses_of_pointer_to_variable(aliased_variable)
             dangerous_alias_uses = self._get_dangerous_relations_between_definition_and_target(aliased_variable)
-            dangerous_uses = dangerous_pointer_uses | dangerous_address_uses | dangerous_alias_uses
+            dangerous_redefinitions = self._get_dangerous_redefinitions_of_aliased_variable(aliased_variable, definition)
+            dangerous_uses = dangerous_pointer_uses | dangerous_address_uses | dangerous_alias_uses | dangerous_redefinitions
             if dangerous_uses:
                 if self._has_any_of_dangerous_uses_between_definition_and_target(definition, target, dangerous_uses):
                     return True
@@ -454,6 +458,39 @@ class ExpressionPropagationBase(PipelineStage, ABC):
                     relations.add(instruction)
 
         return relations
+
+    def _get_dangerous_redefinitions_of_aliased_variable(self, aliased_variable: Variable, definition: Assignment) -> Set[Assignment]:
+        """
+        Return all assignments that define another SSA version of the aliased variable with a new value.
+
+        Propagating a use of the old version past such a redefinition makes both versions live at the same time, e.g.
+        rsi#7 = &(var_48#15)
+        var_48#16 = *(rax#10 + 8)       <-- redefinition
+        setitimer(0, rsi#7, 0)          <-- propagating rsi#7 yields setitimer(0, &(var_48#15), 0)
+        var_48#17 -> var_48#16
+        Out-of-SSA must give all versions of an aliased variable that are joined by relations the same name, which
+        fails if they interfere. Copies between versions (var_48#16 = var_48#15) do not change the value and are no
+        danger.
+
+        :param aliased_variable: aliased variable of the definition to be propagated
+        :param definition: the definition to be propagated, which is not a danger for itself
+        :return: set of assignments that redefine the aliased variable
+        """
+        redefinitions = set()
+        for instruction in self._cfg.instructions:
+            if not isinstance(instruction, Assignment) or instruction is definition:
+                continue
+            if self._is_aliased_redefinition(aliased_variable, instruction):
+                continue
+            # definitions also covers a partial write such as (4: ) var_58#10 = 0x0
+            if any(
+                self._is_aliased_variable(defined)
+                and defined.name == aliased_variable.name
+                and defined.ssa_label != aliased_variable.ssa_label
+                for defined in instruction.definitions
+            ):
+                redefinitions.add(instruction)
+        return redefinitions
 
     def _get_dangerous_uses_of_pointer(self, pointer: Variable) -> Set[Instruction]:
         """
