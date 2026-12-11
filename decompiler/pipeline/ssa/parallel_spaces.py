@@ -137,4 +137,5 @@ class ParallelSpaces:
         while name in self._used_names:
             counter += 1
             name = f"{variable.name}{COPY_SUFFIX}{counter}"
-        return Variable(name, variable.type, None, variable.is_aliased, None, variable.tags)
+        # the temporary denotes the same source variable as the given variable, so it keeps its provenance
+        return Variable(name, variable.type, None, variable.is_aliased, None, variable.tags, provenance=variable.provenance)

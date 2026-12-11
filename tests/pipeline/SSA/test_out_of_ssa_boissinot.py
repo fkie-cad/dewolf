@@ -21,6 +21,7 @@ from decompiler.structures.pseudo import (
     Relation,
     Return,
     Variable,
+    VariableProvenance,
 )
 
 from tests.pipeline.SSA.utils_out_of_ssa_tests import decompiler_task
@@ -472,3 +473,61 @@ def test_unused_parameter_interferes_with_other_parameters():
 
     assert interference_graph.are_interfering(v0, u0)
     assert not interference_graph.are_interfering(v3, u0)
+
+
+@pytest.mark.parametrize("global_destination", [False, True])
+def test_phi_copies_keep_provenance_of_phi_destination(global_destination):
+    """The copies of the Phi arguments and of the Phi destination hold the value of the destination, so they keep its provenance,
+    like its name, type and tags. Global variables stay globals and keep their provenance, too.
+    0: x#0 = 1 -> 1 ; 1: x#1 = phi(x#0, x#2); x#2 = x#1 + 1; if (x#2 < 10) -> 1 else 2 ; 2: return x#2
+    """
+    provenance = VariableProvenance(source_name="x", source_id=1)
+
+    def var(label):
+        if global_destination:
+            return GlobalVariable("x", Integer.int32_t(), Constant(0), ssa_label=label, provenance=provenance)
+        return Variable("x", Integer.int32_t(), ssa_label=label, provenance=provenance)
+
+    n0 = BasicBlock(0, [Assignment(var(0), Constant(1))])
+    phi = Phi(var(1), [var(0), var(2)])
+    n1 = BasicBlock(
+        1,
+        [
+            phi,
+            Assignment(var(2), BinaryOperation(OperationType.plus, [var(1), Constant(1)])),
+            Branch(Condition(OperationType.less, [var(2), Constant(10)])),
+        ],
+    )
+    n2 = BasicBlock(2, [Return([var(2)])])
+    phi._origin_block = {n0: var(0), n1: var(2)}
+    cfg = ControlFlowGraph()
+    cfg.add_nodes_from([n0, n1, n2])
+    cfg.add_edges_from([UnconditionalEdge(n0, n1), TrueCase(n1, n1), FalseCase(n1, n2)])
+
+    boissinot = Boissinot(decompiler_task(cfg, "boissinot", []), defaultdict(list, {n1: [phi]}))
+    boissinot._to_cssa()
+
+    copies = [phi.destination] + list(phi.origin_block.values())
+    assert len(copies) == 3 and all(copy.ssa_label not in (0, 1, 2) for copy in copies)
+    for copy in copies:
+        assert isinstance(copy, GlobalVariable) == global_destination
+        assert copy.provenance is provenance
+
+
+def test_temporary_of_copy_cycle_keeps_provenance():
+    """The swap x, y = y, x needs a temporary, which saves the value of x and so denotes the source variable x."""
+    x_provenance, y_provenance = VariableProvenance(source_name="x", source_id=1), VariableProvenance(source_name="y", source_id=2)
+    x, y = Variable("x", Integer.int32_t(), provenance=x_provenance), Variable("y", Integer.int32_t(), provenance=y_provenance)
+    block = BasicBlock(0, [Return([x])])
+    cfg = ControlFlowGraph()
+    cfg.add_node(block)
+    spaces = ParallelSpaces({})
+    spaces.add_end_of_block_assign(0, Assignment(y, x))
+    spaces.add_end_of_block_assign(0, Assignment(x, y))  # the cycle is broken at the last destination, x
+
+    spaces.sequentialize(cfg)
+    spaces.insert_into_cfg(cfg)
+
+    save = next(i for i in block.instructions if isinstance(i, Assignment) and i.destination.name.endswith(COPY_SUFFIX))
+    assert save.value == x
+    assert save.destination.provenance is x_provenance

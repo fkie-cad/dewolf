@@ -168,7 +168,7 @@ class Boissinot:
 
     def _create_copy_variable(self, destination: Variable | GlobalVariable) -> Variable | GlobalVariable:
         """Returns a new variable with a new SSA label, to be used as the destination of a copy.
-        Name, type, is_aliased, and tags are copied from the given destination, which is the definition of a Phi-function.
+        Name, type, is_aliased, tags and provenance are copied from the given destination, which is the definition of a Phi-function.
         Global variables stay globals, so they don't get mixed up with normal variables."""
         self._label_count[destination.name] += 1
         if isinstance(destination, GlobalVariable):
@@ -181,6 +181,7 @@ class Boissinot:
                 None,
                 destination.is_constant,
                 destination.tags,
+                destination.provenance,
             )
         return Variable(
             destination.name,
@@ -189,6 +190,7 @@ class Boissinot:
             is_aliased=destination.is_aliased,
             ssa_name=None,
             tags=destination.tags,
+            provenance=destination.provenance,
         )
 
     def _create_phi_destination_variable(self, definition: Variable | GlobalVariable) -> Variable | GlobalVariable:

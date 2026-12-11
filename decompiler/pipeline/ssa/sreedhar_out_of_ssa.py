@@ -109,11 +109,14 @@ class ConstantLifter:
                 continue
 
             # We use tags here as a small workaround rather than modifying the Variable class solely to support this algorithm.
+            # The new variable is only used as this argument of the Phi, so it denotes the value of the Phi destination on this edge
+            # and keeps the provenance of the destination.
             lifted_variable = Variable(
                 name=self._CONST_LIFT_NAME,
                 vartype=argument.type,
                 ssa_label=self._name_handler.get_ssa_label(self._CONST_LIFT_NAME),
                 tags=(Tag(name="sreedhar_var_tag", data="wild"),),
+                provenance=cast(Variable, phi.destination).provenance,
             )
 
             if predecessor is None:  # argument from function entry, only possible in the root block
@@ -550,13 +553,14 @@ class SreedharOutOfSSA:
                 candidates.discard(resource)
 
     def _create_copy_var(self, original: Variable) -> Variable:
-        """Create a new variable for a copy of the original variable."""
+        """Create a new variable for a copy of the original variable. It holds the value of the original, so it keeps its provenance."""
         copy_variable = Variable(
             name=self._PHI_COPY_NAME,
             vartype=original.type,
             ssa_label=self._name_handler.get_ssa_label(self._PHI_COPY_NAME),
             is_aliased=False,
             tags=(Tag("sreedhar_var_tag", data="wild"),),
+            provenance=original.provenance,
         )
 
         return copy_variable
@@ -734,7 +738,8 @@ class SreedharOutOfSSA:
                 continue
 
             victim = cast(Variable, next(iter(pending.values())).destination)
-            temporary = Variable(self._name_handler.get_name(self._TMP_COPY_NAME), victim.type)
+            # the temporary denotes the same source variable as victim, so it keeps its provenance
+            temporary = Variable(self._name_handler.get_name(self._TMP_COPY_NAME), victim.type, provenance=victim.provenance)
             yield Assignment(temporary, victim.copy())
             for copy in pending.values():
                 if isinstance(copy.value, Variable) and copy.value.name == victim.name:
