@@ -1,7 +1,7 @@
 """Regression tests for the Sreedhar out-of-SSA translation."""
 
 from decompiler.pipeline.ssa.outofssatranslation import OutOfSsaTranslation, SSAOptions
-from decompiler.pipeline.ssa.sreedhar_out_of_ssa import PhiCongruenceClass, PhiCongruenceMap, SreedharOutOfSSA
+from decompiler.pipeline.ssa.sreedhar_out_of_ssa import ConstantLifter, PhiCongruenceClass, PhiCongruenceMap, SreedharOutOfSSA
 from decompiler.structures.graphs.branches import FalseCase, TrueCase, UnconditionalEdge
 from decompiler.structures.graphs.cfg import BasicBlock, ControlFlowGraph
 from decompiler.structures.pseudo import (
@@ -281,3 +281,84 @@ def test_renaming_keeps_global_name_and_provenance():
     assert isinstance(renaming_map[g1], GlobalVariable)
     assert renaming_map[local_g].name != "g"
     assert renaming_map[local_g].provenance is provenance
+
+
+X_PROVENANCE = VariableProvenance(source_name="x", source_id=1)
+Y_PROVENANCE = VariableProvenance(source_name="y", source_id=2)
+
+
+def _var_from_source(name: str, label: int, provenance: VariableProvenance) -> Variable:
+    return Variable(name, INT, ssa_label=label, provenance=provenance)
+
+
+def _swap_loop_cfg() -> ControlFlowGraph:
+    """
+    0: x#0 = 1; y#0 = 2
+    1: x#1 = phi(x#0 from 0, y#1 from 1); y#1 = phi(y#0 from 0, x#1 from 1); if (x#1 < 10) -> 1 else 2
+    2: return x#1 - y#1
+    The variables x#i and y#i come from the source variables x and y.
+    """
+    x0, x1 = (_var_from_source("x", label, X_PROVENANCE) for label in (0, 1))
+    y0, y1 = (_var_from_source("y", label, Y_PROVENANCE) for label in (0, 1))
+    block0, block1, block2 = BasicBlock(0, []), BasicBlock(1, []), BasicBlock(2, [])
+    block0.instructions = [Assignment(x0, Constant(1, INT)), Assignment(y0, Constant(2, INT))]
+    block1.instructions = [
+        _phi(x1, [(block0, x0), (block1, y1)]),
+        _phi(y1, [(block0, y0), (block1, x1)]),
+        Branch(Condition(OperationType.less, [x1, Constant(10, INT)])),
+    ]
+    block2.instructions = [Return([BinaryOperation(OperationType.minus, [x1, y1])])]
+    cfg = ControlFlowGraph()
+    cfg.add_nodes_from([block0, block1, block2])
+    cfg.add_edges_from([UnconditionalEdge(block0, block1), TrueCase(block1, block1), FalseCase(block1, block2)])
+    cfg.root = block0
+    return cfg
+
+
+def test_lifted_constant_keeps_provenance_of_phi_destination():
+    """The variable a constant Phi argument is lifted into only feeds the Phi, so it denotes the value of the Phi destination."""
+    cfg, block0 = _cfg_with_entry_phis_in_root({_var("i", 0): Constant(0, INT)})
+    phi = block0.instructions[0]
+    phi.rename_destination(phi.destination, _var_from_source("i", 1, X_PROVENANCE))
+
+    ConstantLifter(decompiler_task(cfg, SSAOptions.sreedhar, [_var("n", 0)])).perform()
+
+    lifted = [i.destination for i in cfg.instructions if isinstance(i, Assignment) and i.value == Constant(0, INT)]
+    assert len(lifted) == 1 and lifted[0].name == "v_const"
+    assert lifted[0] in phi.requirements
+    assert lifted[0].provenance is X_PROVENANCE
+
+
+def test_copy_of_phi_resource_keeps_its_provenance():
+    """The resources of the swapping Phis interfere, so copies are inserted. A copy holds the value of the copied variable."""
+    sreedhar = SreedharOutOfSSA(decompiler_task(_swap_loop_cfg(), SSAOptions.sreedhar, []))
+    sreedhar._initialize_congruence_classes()
+    sreedhar._collect_phi_origins()
+    sreedhar._collect_parameter_entry_copies()
+    sreedhar._compute_liveness()
+
+    sreedhar._eliminate_phi_resource_interference()
+
+    copies = [
+        assignment
+        for helper in sreedhar._assignment_helpers.values()
+        for assignment in helper.get_all_assigns()
+        if SreedharOutOfSSA._PHI_COPY_NAME in (assignment.destination.name, assignment.value.name)
+    ]
+    assert copies
+    for copy in copies:
+        assert copy.destination.provenance is copy.value.provenance
+        assert copy.destination.provenance in (X_PROVENANCE, Y_PROVENANCE)
+
+
+def test_temporary_of_copy_cycle_keeps_provenance():
+    """The swap x, y = y, x needs a temporary, which saves the value of x and so denotes the source variable x."""
+    x, y = Variable("x", INT, provenance=X_PROVENANCE), Variable("y", INT, provenance=Y_PROVENANCE)
+    sreedhar = SreedharOutOfSSA(decompiler_task(_swap_loop_cfg(), SSAOptions.sreedhar, []))
+
+    sequence = list(sreedhar._sequentialize_parallel_copies([Assignment(x, y), Assignment(y, x)]))
+
+    temporary = sequence[0].destination
+    assert temporary.name.startswith(SreedharOutOfSSA._TMP_COPY_NAME)
+    assert sequence[0].value == x
+    assert temporary.provenance is X_PROVENANCE
