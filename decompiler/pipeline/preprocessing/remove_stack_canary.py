@@ -1,5 +1,6 @@
 """Module for removing ELF stack canaries."""
 
+import logging
 from typing import Iterator
 
 from decompiler.pipeline.preprocessing.util import match_expression
@@ -27,6 +28,11 @@ class RemoveStackCanary(PipelineStage):
             if len(self._cfg) == 1:
                 return  # do not remove the only node
             for fail_node in list(self._contains_stack_check_fail()):
+                if not self._can_patch(fail_node):
+                    logging.warning(
+                        f"{self.name}: unexpected control flow into {fail_node.name} in {task.name}, stack canary not removed there"
+                    )
+                    continue
                 self._patch_canary(fail_node)
 
     def _contains_stack_check_fail(self) -> Iterator[BasicBlock]:
@@ -78,6 +84,18 @@ class RemoveStackCanary(PipelineStage):
                     return True
         return False
 
+    def _can_patch(self, node: BasicBlock) -> bool:
+        """
+        Check, before changing anything, that every path into the stack fail node can be patched:
+        the same traversal as _patch_canary, without changes.
+        """
+        return all(self._can_remove_or_patch(pred) for pred in self._cfg.get_predecessors(node))
+
+    def _can_remove_or_patch(self, node: BasicBlock) -> bool:
+        if not node.is_empty() and not self._only_on_failed_canary_path(node):
+            return self._ends_in_branch(node) or self._falls_through_into_fail_path(node)
+        return all(self._can_remove_or_patch(pred) for pred in self._cfg.get_predecessors(node))
+
     def _patch_canary(self, node: BasicBlock):
         """
         Patch Branches to stack fail node.
@@ -108,11 +126,25 @@ class RemoveStackCanary(PipelineStage):
     def _patch_branch_condition(self, node: BasicBlock) -> None:
         """
         If stack fail node is reached via direct Branch, remove Branch.
+        If it is reached by falling through (see _falls_through_into_fail_path), keep the node: it becomes a leaf
+        when the fail path is removed.
         """
-        branch_instruction = node.instructions[-1]
-        if isinstance(branch_instruction, Branch):
+        if self._ends_in_branch(node):
             node.instructions = node.instructions[:-1]
             for edge in self._cfg.get_out_edges(node):
                 self._cfg.substitute_edge(edge, UnconditionalEdge(edge.source, edge.sink))
-        else:
+        elif not self._falls_through_into_fail_path(node):
             raise RuntimeError("did not expect to reach canary check this way")
+
+    @staticmethod
+    def _ends_in_branch(node: BasicBlock) -> bool:
+        return isinstance(node.instructions[-1], Branch)
+
+    def _falls_through_into_fail_path(self, node: BasicBlock) -> bool:
+        """
+        Check if node has no other successor than the fail path, e.g. a call to a non-returning function
+        (exit, error(1, ...), a fatal helper) that the lifter did not recognize as such, so the compiler placed the
+        __stack_chk_fail call right behind it. Every path through such a node ends the program (either in the callee
+        or in __stack_chk_fail), so removing the edge to the fail path does not change any path that returns.
+        """
+        return self._cfg.out_degree(node) == 1
