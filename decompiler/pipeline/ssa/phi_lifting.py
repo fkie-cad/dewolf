@@ -2,13 +2,11 @@
 
 from typing import DefaultDict, Dict, Iterator, List, Optional, Set, Tuple
 
-from networkx import Graph, connected_components
-
 from decompiler.pipeline.commons.livenessanalysis import LivenessAnalysis
 from decompiler.structures.graphs.cfg import BasicBlock, ControlFlowGraph, UnconditionalEdge
 from decompiler.structures.interferencegraph import InterferenceGraph
 from decompiler.structures.pseudo.expressions import Constant, Expression, Variable
-from decompiler.structures.pseudo.instructions import Assignment, GenericBranch, Phi, Relation
+from decompiler.structures.pseudo.instructions import Assignment, GenericBranch, Phi
 from decompiler.util.insertion_ordered_set import InsertionOrderedSet
 
 
@@ -55,7 +53,6 @@ class PhiFunctionLifter:
             for basic_block in self._phi_functions_of
             for predecessor in self._get_predecessors(basic_block)
         }
-        self._same_name_class_of = self._compute_same_name_classes() if self._move_copies_before_branch else dict()
         assignments_before_branch = self._get_assignments_before_branch(assignments_on_edge) if self._move_copies_before_branch else dict()
         moved_assignments_on_edge = {edge: moved for pairs in assignments_before_branch.values() for edge, moved in pairs}
         successors_of = {branch_block: list(self._cfg.get_successors(branch_block)) for branch_block in assignments_before_branch}
@@ -111,9 +108,7 @@ class PhiFunctionLifter:
         - the branch condition of Q must not read a destination of the copies, and
         - no destination may be live on any other edge Q -> S', i.e., it is neither live-in of S' (except as a Phi-definition of S'),
           nor an argument of a Phi-function of S' for Q, and
-        - no variable that must get the same name as a destination (because a Relation joins them) may be live there either: else the
-          destination interferes with it after the move, and renaming cannot give them the same name. Example: the single-block loop
-          'a#1 = ϕ(a#0, a#3); a#2 -> a#1; a#3 = a#2; if (c)' whose exit reads a#2; the copy 'a#1 = a#3' must stay on the back-edge.
+        - for an aliased destination, no other version of it may be live there either, since a Relation may force them to share a name.
         Several edges can place their copies before the same branch if their destinations are disjoint (in SSA-form they always are).
 
         Which copies of an edge: usually all or none. If some copies have to stay on the edge, its basic block remains anyway, and
@@ -137,7 +132,9 @@ class PhiFunctionLifter:
                 )
             )
             destinations = {copy.destination for copy in copies}
-            if self._share_name_with(destinations, live_at_branch) or destinations & moved_destinations.get(branch_block, set()):
+            if self._destination_or_aliased_version_is_live(destinations, live_at_branch):
+                continue
+            if destinations & moved_destinations.get(branch_block, set()):
                 continue
             if not (moved_copies := self._get_copies_to_move(copies, live_at_branch)):
                 continue
@@ -145,23 +142,12 @@ class PhiFunctionLifter:
             moved_destinations.setdefault(branch_block, set()).update(copy.destination for copy in moved_copies)
         return assignments_before_branch
 
-    def _compute_same_name_classes(self) -> Dict[Variable, int]:
-        """
-        Returns for each variable that occurs in a Relation the number of its class of variables that must get the same name, i.e., of
-        its connected component in the graph whose edges are the Relations (as in VariableRenamer.create_same_name_dependency_graph).
-        """
-        graph = Graph()
-        graph.add_edges_from(
-            (instruction.destination, instruction.value) for instruction in self._cfg.instructions if isinstance(instruction, Relation)
-        )
-        return {variable: number for number, component in enumerate(connected_components(graph)) for variable in component}
-
-    def _share_name_with(self, destinations: Set[Variable], live_at_branch: Set[Variable]) -> bool:
-        """Checks whether a destination is live at the branch or must get the same name as a variable that is live at the branch."""
-        if destinations & live_at_branch:
-            return True
-        classes = {self._same_name_class_of[destination] for destination in destinations if destination in self._same_name_class_of}
-        return any(self._same_name_class_of.get(variable) in classes for variable in live_at_branch) if classes else False
+    @staticmethod
+    def _destination_or_aliased_version_is_live(destinations: Set[Variable], live_at_branch: Set[Variable]) -> bool:
+        """Checks whether a destination or another version of an aliased destination (maybe joined to it by a Relation) is live."""
+        aliased_names = {variable.name for variable in destinations if variable.is_aliased}
+        live_aliased_names = {variable.name for variable in live_at_branch if variable.is_aliased}
+        return bool(destinations & live_at_branch or aliased_names & live_aliased_names)
 
     def _get_copies_to_move(self, copies: List[Assignment], live_at_branch: Set[Variable]) -> List[Assignment]:
         """
