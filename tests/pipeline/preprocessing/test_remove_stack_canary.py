@@ -1,7 +1,7 @@
 from decompiler.pipeline.preprocessing import RemoveStackCanary
-from decompiler.structures.graphs.cfg import BasicBlock, ControlFlowGraph, FalseCase, TrueCase, UnconditionalEdge
+from decompiler.structures.graphs.cfg import BasicBlock, ControlFlowGraph, FalseCase, SwitchCase, TrueCase, UnconditionalEdge
 from decompiler.structures.pseudo.expressions import Constant, ImportedFunctionSymbol, Variable
-from decompiler.structures.pseudo.instructions import Assignment, Branch, Return
+from decompiler.structures.pseudo.instructions import Assignment, Branch, IndirectBranch, Return
 from decompiler.structures.pseudo.operations import BinaryOperation, Call, Condition, ListOperation, OperationType, UnaryOperation
 from decompiler.task import DecompilerTask
 from decompiler.util.options import Options
@@ -364,8 +364,9 @@ def test_single_branch_multiple_empty_blocks_between_stack_fail():
 
 def test_one_branch_single_non_empty_block_between_stack_fail():
     """
-    Check if cfg error will be detected.
-    One block between __stack_chk_fail is not empty, should not be removed, should trigger runtimeError.
+    A non-empty block that is not on the failed canary path falls through into __stack_chk_fail,
+    e.g. a call to a non-returning function the lifter did not recognize. Block 4 is removed, block 3 is kept as a leaf
+    and the unrelated branch in block 1 is not changed.
                         +--------------------+
                         |         0.         |
                         +--------------------+
@@ -395,20 +396,100 @@ def test_one_branch_single_non_empty_block_between_stack_fail():
     cfg.add_nodes_from(
         [
             n0 := BasicBlock(0, instructions=[]),
-            n1 := BasicBlock(1, instructions=[Branch(Condition(OperationType.equal, [Variable("canary"), Constant(0x0)]))]),
+            n1 := BasicBlock(1, instructions=[branch := Branch(Condition(OperationType.equal, [Variable("canary"), Constant(0x0)]))]),
             n2 := BasicBlock(2, instructions=[Return([Constant(0)])]),
-            n3 := BasicBlock(3, instructions=[Assignment(Variable("x_0"), Constant(5))]),
+            n3 := BasicBlock(3, instructions=[assignment := Assignment(Variable("x_0"), Constant(5))]),
             n4 := BasicBlock(4, instructions=[Assignment(ListOperation([]), Call(ImportedFunctionSymbol("__stack_chk_fail", 0), []))]),
         ]
     )
     cfg.add_edges_from([UnconditionalEdge(n0, n1), TrueCase(n1, n2), FalseCase(n1, n3), UnconditionalEdge(n3, n4)])
-    error = False
-    try:
-        _run_remove_stack_canary(cfg)
-    except RuntimeError as e:
-        if "did not expect to reach canary check this way" == f"{e}":
-            error = True
-    assert error is True
+    _run_remove_stack_canary(cfg)
+    assert set(cfg) == {n0, n1, n2, n3}
+    assert n1.instructions == [branch]
+    assert n3.instructions == [assignment]
+    assert cfg.out_degree(n3) == 0
+
+
+def test_canary_check_and_non_returning_call_before_stack_fail():
+    """
+    Layout of GCC -O2: the __stack_chk_fail call is placed right behind a call that does not return (here error(1, ...)),
+    so the lifter adds a fall-through edge from block 3 into the fail block 4 besides the failed canary check in block 1.
+    Block 4 is removed, the canary check is patched and block 3 is kept as a leaf.
+                                         +-----------------------------+
+                                         |             0.              |
+                                         | if(x == 0x0)                |
+                                         +-----------------------------+
+                                           |                     |
+                                           v                     v
+    +--------------------+     +-------------------------+     +-------------------+
+    |         4.         |     |           1.            |     |        3.         |
+    | __stack_chk_fail() | <-- | if(canary != *(fs+0x28))|     | error(0x1, 0x0)   |
+    +--------------------+     +-------------------------+     +-------------------+
+              ^                    |                                     |
+              |                    v                                     |
+              |              +------------+                              |
+              |              |     2.     |                              |
+              |              | return 0x0 |                              |
+              |              +------------+                              |
+              +----------------------------------------------------------+
+    """
+    fs_canary = UnaryOperation(
+        OperationType.dereference, [BinaryOperation(OperationType.plus, [Variable("fsbase"), Constant(0x28)])]
+    )
+    cfg = ControlFlowGraph()
+    cfg.add_nodes_from(
+        [
+            n0 := BasicBlock(0, instructions=[Branch(Condition(OperationType.equal, [Variable("x"), Constant(0x0)]))]),
+            n1 := BasicBlock(1, instructions=[Branch(Condition(OperationType.not_equal, [Variable("canary"), fs_canary]))]),
+            n2 := BasicBlock(2, instructions=[Return([Constant(0)])]),
+            n3 := BasicBlock(3, instructions=[error := Assignment(ListOperation([]), Call(ImportedFunctionSymbol("error", 0), [Constant(1), Constant(0)]))]),
+            n4 := BasicBlock(4, instructions=[Assignment(ListOperation([]), Call(ImportedFunctionSymbol("__stack_chk_fail", 0), []))]),
+        ]
+    )
+    cfg.add_edges_from(
+        [TrueCase(n0, n1), FalseCase(n0, n3), TrueCase(n1, n4), FalseCase(n1, n2), UnconditionalEdge(n3, n4)]
+    )
+    _run_remove_stack_canary(cfg)
+    assert set(cfg) == {n0, n1, n2, n3}
+    assert n1.instructions == []
+    assert isinstance(cfg.get_edge(n1, n2), UnconditionalEdge)
+    assert n3.instructions == [error]
+    assert cfg.out_degree(n3) == 0
+
+
+def test_unexpected_predecessor_of_stack_fail_leaves_the_canary():
+    """
+    A switch (no Branch, several successors) leads to the fail block 4: it cannot be patched, so nothing is changed
+    for this fail block, not even the canary check in block 1.
+                    +-------------------+
+                    |        0.         |
+                    | jmp x             |
+                    +-------------------+
+                      |               |
+                      v               v
+    +------------+   +-------------------+     +--------------------+
+    |     2.     |   |        1.         |     |         4.         |
+    | return 0x0 |<--| if(canary == 0x0) | --> | __stack_chk_fail() |
+    +------------+   +-------------------+     +--------------------+
+                                                 ^
+                      block 0 (case 2) ----------+
+    """
+    cfg = ControlFlowGraph()
+    cfg.add_nodes_from(
+        [
+            n0 := BasicBlock(0, instructions=[switch := IndirectBranch(Variable("x"))]),
+            n1 := BasicBlock(1, instructions=[branch := Branch(Condition(OperationType.equal, [Variable("canary"), Constant(0x0)]))]),
+            n2 := BasicBlock(2, instructions=[Return([Constant(0)])]),
+            n4 := BasicBlock(4, instructions=[Assignment(ListOperation([]), Call(ImportedFunctionSymbol("__stack_chk_fail", 0), []))]),
+        ]
+    )
+    cfg.add_edges_from(
+        [SwitchCase(n0, n1, [Constant(1)]), SwitchCase(n0, n4, [Constant(2)]), TrueCase(n1, n2), FalseCase(n1, n4)]
+    )
+    _run_remove_stack_canary(cfg)
+    assert set(cfg) == {n0, n1, n2, n4}
+    assert n0.instructions == [switch]
+    assert n1.instructions == [branch]
 
 
 def test_multiple_returns_multiple_empty_blocks_one_stackcheck():
