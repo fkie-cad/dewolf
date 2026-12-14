@@ -107,7 +107,8 @@ class PhiFunctionLifter:
         When it is correct: the copies before the branch are executed on every outgoing edge of Q, not only on the way to B. So
         - the branch condition of Q must not read a destination of the copies, and
         - no destination may be live on any other edge Q -> S', i.e., it is neither live-in of S' (except as a Phi-definition of S'),
-          nor an argument of a Phi-function of S' for Q.
+          nor an argument of a Phi-function of S' for Q, and
+        - for an aliased destination, no other version of it may be live there either, since a Relation may force them to share a name.
         Several edges can place their copies before the same branch if their destinations are disjoint (in SSA-form they always are).
 
         Which copies of an edge: usually all or none. If some copies have to stay on the edge, its basic block remains anyway, and
@@ -131,13 +132,22 @@ class PhiFunctionLifter:
                 )
             )
             destinations = {copy.destination for copy in copies}
-            if destinations & live_at_branch or destinations & moved_destinations.get(branch_block, set()):
+            if self._destination_or_aliased_version_is_live(destinations, live_at_branch):
+                continue
+            if destinations & moved_destinations.get(branch_block, set()):
                 continue
             if not (moved_copies := self._get_copies_to_move(copies, live_at_branch)):
                 continue
             assignments_before_branch.setdefault(branch_block, []).append(((predecessor, basic_block), moved_copies))
             moved_destinations.setdefault(branch_block, set()).update(copy.destination for copy in moved_copies)
         return assignments_before_branch
+
+    @staticmethod
+    def _destination_or_aliased_version_is_live(destinations: Set[Variable], live_at_branch: Set[Variable]) -> bool:
+        """Checks whether a destination or another version of an aliased destination (maybe joined to it by a Relation) is live."""
+        aliased_names = {variable.name for variable in destinations if variable.is_aliased}
+        live_aliased_names = {variable.name for variable in live_at_branch if variable.is_aliased}
+        return bool(destinations & live_at_branch or aliased_names & live_aliased_names)
 
     def _get_copies_to_move(self, copies: List[Assignment], live_at_branch: Set[Variable]) -> List[Assignment]:
         """
