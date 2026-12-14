@@ -18,9 +18,10 @@ from decompiler.structures.pseudo import (
     OperationType,
     Pointer,
     RegisterPair,
+    Type,
     UnaryOperation,
 )
-from decompiler.structures.pseudo.complextypes import Class, Struct, Union
+from decompiler.structures.pseudo.complextypes import Class, ComplexType, Struct, Union
 from decompiler.structures.pseudo.operations import MemberAccess
 
 
@@ -60,19 +61,23 @@ class AssignmentHandler(Handler):
     def lift_set_field(self, assignment: mediumlevelil.MediumLevelILSetVarField, is_aliased=False, **kwargs) -> Assignment:
         """
         Lift an instruction writing to a subset of the given value.
-        case 1: writing into struct member: book.title = value
+        case 1: writing into a member of a struct in memory (aliased): book.title = value
                 lift as struct_member(book, title, writes_memory) = value
         case 2: writing into lower register part (offset 0): eax.al = value
                 lift as contraction (char) eax = value
         case 3: writing into higher register part: eax.ah = value
                 lift using bit masking eax = (eax & 0xffff00ff) | (value << 8)
-        case 4: writing into an array element: arr[1] = value (int arr[16])
+        case 4: writing into an element of an array in memory (aliased): arr[1] = value (int arr[16])
                 lift as store *(&arr + 4) = value
+        A non-aliased SSA field write, e.g. into a struct held in a register (div_t in r12: r12#2.quot = x @ r12#1), defines the new
+        version r12#2, which a member access or store does not, so it is lifted as case 2 or 3 like a register part.
         """
-        # case 1 (struct), avoid set field of named integers:
+        # case 1 (struct in memory), avoid set field of named integers:
         dest_type = self._lifter.lift(assignment.dest.type)
-        if isinstance(assignment.dest.type, binaryninja.NamedTypeReferenceType) and (
-            isinstance(dest_type, Struct) or isinstance(dest_type, Class)
+        if (
+            is_aliased
+            and isinstance(assignment.dest.type, binaryninja.NamedTypeReferenceType)
+            and (isinstance(dest_type, Struct) or isinstance(dest_type, Class))
         ):  # otherwise get_member_by_offset not available
             # the field write modifies the struct version before the write (prev); its new version is defined afterwards
             struct_variable = self._lifter.lift(assignment.prev, is_aliased=True, parent=assignment)
@@ -186,8 +191,22 @@ class AssignmentHandler(Handler):
         (byte) eax = 10; // Assign(Cast([eax], byte, contraction=true), Constant(10))
         """
         destination_operand = self._lifter.lift(assignment.dest, is_aliased=is_aliased, parent=assignment)
-        contraction_type = destination_operand.type.resize(assignment.size * self.BYTE_SIZE)
+        contraction_type = self._contraction_type(destination_operand.type, assignment.size * self.BYTE_SIZE)
         return UnaryOperation(OperationType.cast, [destination_operand], vartype=contraction_type, contraction=True)
+
+    @staticmethod
+    def _contraction_type(destination_type: Type, size: int) -> Type:
+        """
+        Return the type of the lowest size bits of a value of the given type.
+        A resized struct or union, e.g. held in a register, is no type: the lowest part is its member at offset 0, or an integer.
+        """
+        if not isinstance(destination_type, ComplexType):
+            return destination_type.resize(size)
+        if isinstance(destination_type, (Struct, Class)):
+            member = destination_type.get_member_by_offset(0)
+            if member is not None and member.type.size == size:
+                return member.type
+        return Integer(size)
 
     def _lift_masked_operand(self, assignment: mediumlevelil.MediumLevelILSetVarField, is_aliased=False, **kwargs) -> BinaryOperation:
         """Lift the rhs value for subregister assignments (e.g. eax.ah = x <=> eax = (eax & 0xffff00ff) | (x << 8))."""
@@ -244,8 +263,12 @@ class AssignmentHandler(Handler):
         """Lift a MLIL_STORE_STRUCT_SSA instruction to pseudo (e.g. object->field = x)."""
         vartype = self._lifter.lift(instruction.dest.expr_type)
         struct_variable = self._lifter.lift(instruction.dest, is_aliased=True, parent=instruction)
+        # like a struct member read (MLIL_LOAD_STRUCT), the pointer may point to a union or a non-struct type, e.g. void*
+        member_name = f"field_{hex(instruction.offset)}".replace("-", "minus_")
+        if isinstance(vartype, Pointer) and isinstance(vartype.type, (Struct, Class)):
+            member_name = vartype.type.get_member_name_by_offset(instruction.offset)
         struct_member_access = MemberAccess(
-            member_name=vartype.type.get_member_name_by_offset(instruction.offset),
+            member_name=member_name,
             offset=instruction.offset,
             operands=[struct_variable],
             vartype=vartype,
