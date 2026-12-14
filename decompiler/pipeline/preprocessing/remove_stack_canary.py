@@ -29,7 +29,9 @@ class RemoveStackCanary(PipelineStage):
                 return  # do not remove the only node
             for fail_node in list(self._contains_stack_check_fail()):
                 if not self._can_patch(fail_node):
-                    logging.warning(f"{self.name}: unexpected control flow into {fail_node.name} in {task.name}, stack canary not removed there")
+                    logging.warning(
+                        f"{self.name}: unexpected control flow into {fail_node.name} in {task.name}, stack canary not removed there"
+                    )
                     continue
                 self._patch_canary(fail_node)
 

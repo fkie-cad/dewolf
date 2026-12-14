@@ -433,22 +433,21 @@ def test_canary_check_and_non_returning_call_before_stack_fail():
               |              +------------+                              |
               +----------------------------------------------------------+
     """
-    fs_canary = UnaryOperation(
-        OperationType.dereference, [BinaryOperation(OperationType.plus, [Variable("fsbase"), Constant(0x28)])]
-    )
+    fs_canary = UnaryOperation(OperationType.dereference, [BinaryOperation(OperationType.plus, [Variable("fsbase"), Constant(0x28)])])
     cfg = ControlFlowGraph()
     cfg.add_nodes_from(
         [
             n0 := BasicBlock(0, instructions=[Branch(Condition(OperationType.equal, [Variable("x"), Constant(0x0)]))]),
             n1 := BasicBlock(1, instructions=[Branch(Condition(OperationType.not_equal, [Variable("canary"), fs_canary]))]),
             n2 := BasicBlock(2, instructions=[Return([Constant(0)])]),
-            n3 := BasicBlock(3, instructions=[error := Assignment(ListOperation([]), Call(ImportedFunctionSymbol("error", 0), [Constant(1), Constant(0)]))]),
+            n3 := BasicBlock(
+                3,
+                instructions=[error := Assignment(ListOperation([]), Call(ImportedFunctionSymbol("error", 0), [Constant(1), Constant(0)]))],
+            ),
             n4 := BasicBlock(4, instructions=[Assignment(ListOperation([]), Call(ImportedFunctionSymbol("__stack_chk_fail", 0), []))]),
         ]
     )
-    cfg.add_edges_from(
-        [TrueCase(n0, n1), FalseCase(n0, n3), TrueCase(n1, n4), FalseCase(n1, n2), UnconditionalEdge(n3, n4)]
-    )
+    cfg.add_edges_from([TrueCase(n0, n1), FalseCase(n0, n3), TrueCase(n1, n4), FalseCase(n1, n2), UnconditionalEdge(n3, n4)])
     _run_remove_stack_canary(cfg)
     assert set(cfg) == {n0, n1, n2, n3}
     assert n1.instructions == []
@@ -483,9 +482,7 @@ def test_unexpected_predecessor_of_stack_fail_leaves_the_canary():
             n4 := BasicBlock(4, instructions=[Assignment(ListOperation([]), Call(ImportedFunctionSymbol("__stack_chk_fail", 0), []))]),
         ]
     )
-    cfg.add_edges_from(
-        [SwitchCase(n0, n1, [Constant(1)]), SwitchCase(n0, n4, [Constant(2)]), TrueCase(n1, n2), FalseCase(n1, n4)]
-    )
+    cfg.add_edges_from([SwitchCase(n0, n1, [Constant(1)]), SwitchCase(n0, n4, [Constant(2)]), TrueCase(n1, n2), FalseCase(n1, n4)])
     _run_remove_stack_canary(cfg)
     assert set(cfg) == {n0, n1, n2, n4}
     assert n0.instructions == [switch]
