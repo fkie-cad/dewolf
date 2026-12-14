@@ -1,10 +1,12 @@
 """Tests for the per-edge sequentialization of Phi-functions when lifting them (PhiFunctionLifter), and for the resulting interferences."""
 
 import random
+from types import SimpleNamespace
 from typing import Dict, List, Optional, Union
 
 import pytest
 from decompiler.pipeline.ssa.phi_lifting import PhiFunctionLifter
+from decompiler.pipeline.ssa.variable_renaming import MinimalVariableRenamer, SimpleVariableRenamer
 from decompiler.structures.graphs.cfg import BasicBlock, ControlFlowGraph, FalseCase, TrueCase, UnconditionalEdge
 from decompiler.structures.interferencegraph import InterferenceGraph
 from decompiler.structures.pseudo import (
@@ -19,6 +21,7 @@ from decompiler.structures.pseudo import (
     ListOperation,
     OperationType,
     Phi,
+    Relation,
     Return,
     Variable,
     VariableProvenance,
@@ -671,3 +674,31 @@ def test_no_copies_before_branch_of_inner_loop_head():
     PhiFunctionLifter(cfg, InterferenceGraph(cfg), {head: [phi_i], inner_head: [phi_j]}, move_copies_before_branch=True).lift()
 
     assert inner_head.instructions == [Branch(Condition(OperationType.less, [j1, Constant(5)]))]
+
+
+@pytest.mark.parametrize("renamer", [MinimalVariableRenamer, SimpleVariableRenamer])
+def test_copy_stays_in_empty_latch_if_relation_partner_is_live_at_exit(renamer):
+    """
+    Single-block loop with an empty latch, as in cmp main (diffutils -O2): the destination a#1 of the back-edge copy is not live at the
+    exit, but a#2 is, and the Relation a#2 -> a#1 forces a#1 and a#2 to get the same name. Before the branch, the copy a#1 = a#3 would
+    make a#1 interfere with a#2 and renaming would fail, so the copy stays in the latch.
+        entry -> head;  head -(true)-> latch -> head;  head -(false)-> exit
+    """
+    a0, a1, a2, a3, a4 = (Variable("a", Integer.int32_t(), label, is_aliased=True) for label in range(5))
+    c1 = _var("c", 1)
+    entry, head, latch, exit_block = (BasicBlock(i) for i in range(4))
+    phi_a = Phi(a1, [a0, a3])
+    phi_a._origin_block = {entry: a0, latch: a3}
+    entry.instructions = [Assignment(a0, Constant(0)), Assignment(c1, Constant(1))]
+    head.instructions = [phi_a, Relation(a2, a1), Assignment(a3, a2), Branch(Condition(OperationType.less, [c1, Constant(5)]))]
+    exit_block.instructions = [Relation(a4, a2), Return([a4])]
+    cfg = ControlFlowGraph()
+    cfg.add_edges_from([UnconditionalEdge(entry, head), TrueCase(head, latch), UnconditionalEdge(latch, head), FalseCase(head, exit_block)])
+
+    interference_graph = InterferenceGraph(cfg)
+    PhiFunctionLifter(cfg, interference_graph, {head: [phi_a]}, move_copies_before_branch=True).lift()
+
+    assert latch.instructions == [Assignment(a1, a3)]
+    assert head.instructions == [Relation(a2, a1), Assignment(a3, a2), Branch(Condition(OperationType.less, [c1, Constant(5)]))]
+    assert not interference_graph.has_edge(a1, a2)
+    renamer(SimpleNamespace(graph=cfg, function_parameters=[]), interference_graph).rename()  # contracts {a1, a2, a4} without error
