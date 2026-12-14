@@ -10,8 +10,7 @@ from typing import Dict, List, Optional, Set, Tuple
 import numpy as np
 from decompiler.pipeline.ssa.conditional_attribute_helper import cannot_share_name
 from decompiler.pipeline.ssa.dependency_graph import DependencyNode
-from decompiler.pipeline.ssa.value_interferencegraph import can_be_in_same_class
-from decompiler.structures.interferencegraph import InterferenceGraph
+from decompiler.structures.interferencegraph import InterferenceGraph, can_be_in_same_class
 from networkx import Graph, all_simple_edge_paths, connected_components, has_path, minimum_cut, shortest_path_length, subgraph_view
 from scipy.optimize import Bounds, LinearConstraint, milp
 

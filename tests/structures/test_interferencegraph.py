@@ -4,7 +4,7 @@ from typing import List, Tuple
 
 import pytest
 from decompiler.structures.graphs.cfg import BasicBlock, ControlFlowGraph, UnconditionalEdge
-from decompiler.structures.interferencegraph import InterferenceGraph
+from decompiler.structures.interferencegraph import InterferenceGraph, can_be_in_same_class
 from decompiler.structures.pseudo.expressions import Constant, FunctionSymbol, ImportedFunctionSymbol, Variable
 from decompiler.structures.pseudo.instructions import Assignment, Branch, Phi, Return
 from decompiler.structures.pseudo.operations import BinaryOperation, Call, Condition, ListOperation, OperationType, UnaryOperation
@@ -1297,3 +1297,23 @@ def test_function_parameter_entry_copy_type():
     assert {a_0, b_0} <= set(interference_graph.nodes)
     assert Variable("b", Integer.int64_t(), 0) not in interference_graph.nodes
     assert interference_graph.are_interfering(a_0, b_0)
+
+
+@pytest.mark.parametrize(
+    "graph_fixture",
+    [
+        "construct_graph_test_loop_1",
+        "construct_graph_one_basicblock",
+        "construct_graph_if_else",
+        "construct_graph_loop",
+        "construct_graph_circular_dependency_phi",
+        "construct_graph_multiple_entry_loop",
+        "construct_graph_dead_code",
+    ],
+)
+def test_only_same_class(graph_fixture, request):
+    """With only_same_class, the graph has the same nodes and exactly the edges between variables that can be in the same class."""
+    _, cfg = request.getfixturevalue(graph_fixture)
+    full, restricted = InterferenceGraph(cfg), InterferenceGraph(cfg, only_same_class=True)
+    assert list(restricted.nodes) == list(full.nodes)
+    assert list(restricted.edges) == [edge for edge in full.edges if can_be_in_same_class(*edge)]

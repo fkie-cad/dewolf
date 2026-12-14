@@ -4,14 +4,14 @@ import logging
 from collections import defaultdict
 from dataclasses import dataclass, field
 from operator import attrgetter
-from typing import Container, DefaultDict, Dict, Iterable, Iterator, List, Optional, Set, Tuple, Union
+from typing import Container, DefaultDict, Dict, Hashable, Iterable, Iterator, List, Optional, Set, Tuple
 
 from decompiler.pipeline.ssa.conditional_attribute_helper import PhiPairs
 from decompiler.pipeline.ssa.conditional_weights import ConditionalWeights
 from decompiler.pipeline.ssa.dependency_graph import dependency_graph_from_cfg
 from decompiler.pipeline.ssa.variable_classes import VariableClassSplitter
 from decompiler.structures.graphs.cfg import ControlFlowGraph
-from decompiler.structures.interferencegraph import InterferenceGraph
+from decompiler.structures.interferencegraph import InterferenceGraph, same_class_key
 from decompiler.structures.pseudo.expressions import GlobalVariable, Variable
 from decompiler.structures.pseudo.instructions import BaseAssignment, Instruction, Relation
 from decompiler.structures.pseudo.typing import Type
@@ -385,20 +385,15 @@ class MinimalVariableRenamer(VariableRenamer):
     def _groupable_variables(self) -> Iterator[InsertionOrderedSet[Variable]]:
         """
         This groups the variables in the interference graph according to their capability of getting the same name.
-        More precisely, we have one group for each global name, each name of aliased variables and each type of the other variables,
-        as in can_be_in_same_class: globals and other variables are never mixed.
+        More precisely, we have one group for each key of same_class_key (e.g., each global name, each name of aliased variables and each
+        type of the other variables), i.e., the variables of a group can be in the same class (can_be_in_same_class).
 
         :return: A list of sets, that contain variables that can have the same name, if they do not interfere.
         """
-        variables_of_type: DefaultDict[Union[Type, Tuple[str, str]], InsertionOrderedSet[Variable]] = defaultdict(InsertionOrderedSet)
+        variables_of_class: DefaultDict[Hashable, InsertionOrderedSet[Variable]] = defaultdict(InsertionOrderedSet)
         for variable in self.interference_graph.nodes():
-            if isinstance(variable, GlobalVariable):
-                variables_of_type[("global", variable.name)].add(variable)
-            elif variable.is_aliased:
-                variables_of_type[("aliased", variable.name)].add(variable)
-            else:
-                variables_of_type[variable.type].add(variable)
-        yield from variables_of_type.values()
+            variables_of_class[same_class_key(variable)].add(variable)
+        yield from variables_of_class.values()
 
     def _add_color_classes_for(self, variables: InsertionOrderedSet[Variable]):
         """

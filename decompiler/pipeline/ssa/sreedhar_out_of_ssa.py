@@ -576,7 +576,7 @@ class SreedharOutOfSSA:
 
         self._live_in[phi_block].discard(variable)
         self._live_in[phi_block].add(new_variable)
-        self._interference_graph.add_edges_from((new_variable, live) for live in self._live_in[phi_block] if new_variable is not live)
+        self._interference_graph.add_interferences(new_variable, self._live_in[phi_block])
 
     def _create_entry_block(self, phi_block: BasicBlock) -> BasicBlock:
         """Create a new entry block before the root for the Phi arguments from the function entry (origin block None)."""
@@ -619,9 +619,7 @@ class SreedharOutOfSSA:
             ):
                 self._live_out[origin_block].discard(variable)
 
-            self._interference_graph.add_edges_from(
-                (new_variable, live) for live in self._live_out[origin_block] if new_variable is not live
-            )
+            self._interference_graph.add_interferences(new_variable, self._live_out[origin_block])
 
     def _eliminate_phi_resource_interference(self) -> None:
         """

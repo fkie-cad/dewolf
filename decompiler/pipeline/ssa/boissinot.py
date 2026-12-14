@@ -7,11 +7,11 @@ from typing import DefaultDict, Dict, Iterator, List, Optional, Set
 
 from decompiler.pipeline.commons.livenessanalysis import LivenessAnalysis
 from decompiler.pipeline.ssa.parallel_spaces import ParallelSpaces
-from decompiler.pipeline.ssa.value_interferencegraph import ValueInterferenceGraph, can_be_in_same_class
+from decompiler.pipeline.ssa.value_interferencegraph import ValueInterferenceGraph
 from decompiler.pipeline.ssa.variable_renaming import VariableRenamer
 from decompiler.structures.graphs.branches import UnconditionalEdge
 from decompiler.structures.graphs.cfg import BasicBlock, ControlFlowGraph
-from decompiler.structures.interferencegraph import InterferenceGraph
+from decompiler.structures.interferencegraph import InterferenceGraph, can_be_in_same_class
 from decompiler.structures.pseudo.expressions import Constant, GlobalVariable, Variable
 from decompiler.structures.pseudo.instructions import Assignment, Phi, Relation
 from decompiler.task import DecompilerTask
@@ -208,7 +208,7 @@ class Boissinot:
         # insert the potentially needed copy instructions form the parallel space into the cfg
         self._parallel_spaces.insert_into_cfg(self._cfg_copy)
         with self._phi_origins_in_clone():
-            self._interference_graph = ValueInterferenceGraph(self._cfg_copy, self._task.function_parameters)
+            self._interference_graph = ValueInterferenceGraph(self._cfg_copy, self._task.function_parameters, only_same_class=True)
 
     def _clone_cfg(self) -> ControlFlowGraph:
         """

@@ -4,7 +4,7 @@ from typing import DefaultDict, Dict, Iterator, List, Optional, Set, Tuple
 
 from decompiler.pipeline.commons.livenessanalysis import LivenessAnalysis
 from decompiler.structures.graphs.cfg import BasicBlock, ControlFlowGraph, UnconditionalEdge
-from decompiler.structures.interferencegraph import InterferenceGraph
+from decompiler.structures.interferencegraph import InterferenceGraph, can_be_in_same_class
 from decompiler.structures.pseudo.expressions import Constant, Expression, Variable
 from decompiler.structures.pseudo.instructions import Assignment, GenericBranch, Phi
 from decompiler.util.insertion_ordered_set import InsertionOrderedSet
@@ -177,9 +177,12 @@ class PhiFunctionLifter:
         moving the copy creates this interference. Example: in 'i#3 = i#2 + 1; if (i#3 < 10)' with the back-edge copy 'i#2 = i#3', the
         copy on the edge vanishes (both become i), but before the branch it stays, because the condition reads i#3 after the copy.
         Temporaries that break cycles are not in the interference graph yet; they always interfere with their source, so they are fine.
+        A copy between variables that can not be in the same class never vanishes (and the interference graph may omit their interference).
         """
         destination, source = copy.destination, copy.value
         if not isinstance(source, Variable) or source not in live_at_branch or destination not in self.interference_graph:
+            return False
+        if not can_be_in_same_class(destination, source):
             return False
         return not self.interference_graph.has_edge(destination, source)
 
