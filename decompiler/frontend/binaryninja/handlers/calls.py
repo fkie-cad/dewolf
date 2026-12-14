@@ -29,6 +29,7 @@ class CallHandler(Handler):
                 mediumlevelil.MediumLevelILTailcallUntypedSsa: partial(self.lift_call, ssa=True),
                 mediumlevelil.MediumLevelILIntrinsic: self.lift_intrinsic,
                 mediumlevelil.MediumLevelILIntrinsicSsa: partial(self.lift_intrinsic, ssa=True),
+                mediumlevelil.MediumLevelILMemoryIntrinsicSsa: self.lift_memory_intrinsic,
             }
         )
 
@@ -69,6 +70,22 @@ class CallHandler(Handler):
             Call(
                 IntrinsicSymbol(str(call.intrinsic)),
                 [self._lifter.lift(param, parent=call) for param in call.params],
+            ),
+        )
+
+    def lift_memory_intrinsic(self, call: mediumlevelil.MediumLevelILMemoryIntrinsicSsa, **kwargs) -> Assignment:
+        """
+        Lift an intrinsic that writes memory, e.g. x86 rep stos as rdi#28, rcx#2 = __memfill_u32(&var_168, rax#33, 0x24) -> mem#39.
+
+        Like a call to memset: the outputs stay defined and the new memory version is remembered, so insert-missing-definitions
+        can relate the aliased variables to it. Its src_memory is not reliable (Binary Ninja reports 0) and not needed.
+        """
+        return Assignment(
+            ListOperation([self._lifter.lift(value, parent=call) for value in call.output]),
+            Call(
+                IntrinsicSymbol(str(call.intrinsic)),
+                [self._lifter.lift(param, parent=call) for param in call.params],
+                writes_memory=call.dest_memory,
             ),
         )
 
