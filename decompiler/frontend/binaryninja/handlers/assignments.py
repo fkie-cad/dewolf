@@ -65,7 +65,7 @@ class AssignmentHandler(Handler):
         case 2: writing into lower register part (offset 0): eax.al = value
                 lift as contraction (char) eax = value
         case 3: writing into higher register part: eax.ah = value
-                lift using bit masking eax = (eax & 0xffff00ff) + (value << 2)
+                lift using bit masking eax = (eax & 0xffff00ff) | (value << 8)
         case 4: writing into an array element: arr[1] = value (int arr[16])
                 lift as store *(&arr + 4) = value
         """
@@ -127,7 +127,7 @@ class AssignmentHandler(Handler):
         case 1: struct member read access e.g. (x = )book.title
                 lift as (x = ) struct_member(book, title)
         case 2: accessing register portion e.g. (x = )eax.ah
-                lift as (x = ) (uint8_t)(eax >> 8)
+                lift as (x = ) (uint8_t)(eax >> 8); the offset of the field is in bytes, the shift in bits
         (x = ) <- for the sake of example, only rhs expression is lifted here.
         """
         source = self._lifter.lift(instruction.src, is_aliased=is_aliased, parent=instruction)
@@ -137,7 +137,7 @@ class AssignmentHandler(Handler):
         if instruction.offset:
             return UnaryOperation(
                 OperationType.cast,
-                [BinaryOperation(OperationType.right_shift_us, [source, Constant(instruction.offset, Integer.int32_t())])],
+                [BinaryOperation(OperationType.right_shift_us, [source, Constant(instruction.offset * self.BYTE_SIZE, Integer.int32_t())])],
                 cast_type,
             )
         return UnaryOperation(OperationType.cast, [source], vartype=cast_type, contraction=True)
@@ -190,7 +190,7 @@ class AssignmentHandler(Handler):
         return UnaryOperation(OperationType.cast, [destination_operand], vartype=contraction_type, contraction=True)
 
     def _lift_masked_operand(self, assignment: mediumlevelil.MediumLevelILSetVarField, is_aliased=False, **kwargs) -> BinaryOperation:
-        """Lift the rhs value for subregister assignments (e.g. eax.ah = x <=> eax = (eax & 0xffff00ff) + (x << 2))."""
+        """Lift the rhs value for subregister assignments (e.g. eax.ah = x <=> eax = (eax & 0xffff00ff) | (x << 8))."""
         return BinaryOperation(
             OperationType.bitwise_or,
             [
@@ -200,8 +200,7 @@ class AssignmentHandler(Handler):
                         self._lifter.lift(assignment.prev, parent=assignment, is_aliased=is_aliased),
                         Constant(
                             self._get_all_ones_mask_for_type(assignment.dest.var.type.width)
-                            - self._get_all_ones_mask_for_type(assignment.size)
-                            << (assignment.offset * self.BYTE_SIZE)
+                            - (self._get_all_ones_mask_for_type(assignment.size) << (assignment.offset * self.BYTE_SIZE))
                         ),
                     ],
                     vartype=self._lifter.lift(assignment.src.expr_type, parent=assignment),
