@@ -121,7 +121,9 @@ class TypePropagation(PipelineStage):
     def _get_common_type(expressions: List[Expression]) -> Type:
         """Get the common type for the given set of expressions."""
         histogram = Counter((expression.type for expression in expressions))
-        most_common_types = sorted(histogram.keys(), reverse=True, key=lambda x: (histogram[x], str(x)))
+        # Types that print the same (e.g. char * of size 32 and 64) are told apart by size and repr, so that the choice does not depend
+        # on the order of the expressions, which comes from sets and ids.
+        most_common_types = sorted(histogram.keys(), reverse=True, key=lambda x: (histogram[x], str(x), x.size, repr(x)))
         if UnknownType() in most_common_types:
             most_common_types.remove(UnknownType())
         for filtered_type in filter(TypePropagation._is_non_primitive_type, most_common_types):

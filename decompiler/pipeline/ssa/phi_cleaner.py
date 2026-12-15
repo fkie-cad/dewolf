@@ -5,6 +5,7 @@ from typing import Dict, Iterator, List
 from decompiler.pipeline.ssa.phi_dependency_graph import PhiDependencyGraph
 from decompiler.structures.graphs.cfg import BasicBlock
 from decompiler.structures.pseudo.instructions import Assignment, Phi
+from decompiler.util.insertion_ordered_set import InsertionOrderedSet
 
 
 class PhiFunctionCleaner:
@@ -34,7 +35,8 @@ class PhiFunctionCleaner:
         """
         dependency_graph = PhiDependencyGraph(self._phi_functions_of[basic_block])
 
-        removable_phi_functions = set(self._get_removable_phi_functions_and_remove_trivial(basic_block, dependency_graph))
+        # ordered (not a set), so that the order of the new assignments does not depend on the hash seed
+        removable_phi_functions = InsertionOrderedSet(self._get_removable_phi_functions_and_remove_trivial(basic_block, dependency_graph))
 
         removable_phi_functions_degree_zero = [
             phi_function for phi_function in removable_phi_functions if dependency_graph.out_degree(phi_function) == 0
