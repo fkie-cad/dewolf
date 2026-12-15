@@ -6,6 +6,7 @@ from decompiler.structures.graphs.cfg import ControlFlowGraph
 from decompiler.structures.pseudo.expressions import GlobalVariable, Variable, VariableProvenance
 from decompiler.structures.pseudo.instructions import MemPhi, Phi
 from decompiler.task import DecompilerTask
+from decompiler.util.insertion_ordered_set import InsertionOrderedSet
 from decompiler.util.name_inheritance import AliasedVersionProvenances
 
 
@@ -14,7 +15,8 @@ class MemPhiConverter(PipelineStage):
 
     def __init__(self):
         self._cfg: ControlFlowGraph
-        self._aliased_variables: Set[Variable]
+        # ordered by first occurrence, so that the phi functions of a memory phi do not depend on the hash seed
+        self._aliased_variables: InsertionOrderedSet[Variable]
         self._versions = AliasedVersionProvenances()
         self._lifted_provenances: Dict[Tuple[str, int], VariableProvenance] = {}
 
@@ -48,7 +50,7 @@ class MemPhiConverter(PipelineStage):
         :param cfg: control flow graph, for which we compute the set of aliased variables
         :return aliased_variables: set of aliased variables used in this graph
         """
-        self._aliased_variables = set()
+        self._aliased_variables = InsertionOrderedSet()
         aliased_versions = []
         for instruction in self._cfg.instructions:
             for variable in chain(instruction.requirements, instruction.definitions):

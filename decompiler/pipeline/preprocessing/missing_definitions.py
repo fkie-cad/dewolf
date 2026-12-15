@@ -154,7 +154,8 @@ class InsertMissingDefinitions(PipelineStage):
         variable_copies: _VariableCopyPool = _VariableCopyPool(undefined_variables | self._def_map.defined_variables)
         variable_copies.sort_copies_of(*undefined_variables)
 
-        for var_name in {variable.name for variable in undefined_variables}:
+        # in order of first occurrence (not a set), so that the inserted definitions do not depend on the hash seed
+        for var_name in dict.fromkeys(variable.name for variable in undefined_variables):
             first_copy = variable_copies.get_smallest_label_copy(var_name)
             if first_copy not in self._basicblock_definition_variable.keys():
                 self._basicblock_definition_variable[first_copy] = self.cfg.root
@@ -172,7 +173,7 @@ class InsertMissingDefinitions(PipelineStage):
         """
         undefined_variables = self._use_map.used_variables - self._def_map.defined_variables
         all_variables = self._use_map.used_variables | self._def_map.defined_variables
-        aliased_variables = {variable for variable in all_variables if variable.is_aliased}
+        aliased_variables = InsertionOrderedSet(variable for variable in all_variables if variable.is_aliased)
 
         self._versions = AliasedVersionProvenances.collect(aliased_variables)
 

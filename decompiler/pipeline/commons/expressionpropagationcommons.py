@@ -25,6 +25,7 @@ from decompiler.structures.pseudo import (
     Variable,
 )
 from decompiler.task import DecompilerTask
+from decompiler.util.insertion_ordered_set import InsertionOrderedSet
 from decompiler.util.name_inheritance import (
     NameCandidates,
     NameChain,
@@ -58,7 +59,8 @@ class ExpressionPropagationBase(PipelineStage, ABC):
         self._reaching: Dict[int, Set[int]] = dict()
         # to collect aliased variables that should be propagated in a separate round after everything else
         # is propagated. For more details, see _is_aliased_postponed_for_propagation method.
-        self._postponed_aliased: Set[Variable] = set()
+        # in the order they were postponed (not a set): the order of propagation decides how far a chain of copies gets propagated
+        self._postponed_aliased: InsertionOrderedSet[Variable] = InsertionOrderedSet()
         # Evaluation-only source-name bookkeeping (see _record_propagation); never influences propagation.
         self._source_names: Optional[SourceNameState] = None
         self._propagated_copies: List[Tuple[SsaKey, Optional[NameChain], SsaKey]] = []
