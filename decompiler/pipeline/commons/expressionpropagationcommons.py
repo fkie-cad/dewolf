@@ -53,6 +53,9 @@ class ExpressionPropagationBase(PipelineStage, ABC):
         # relations by the name of their destination
         self._relations: DefaultDict[str, List[Relation]] = defaultdict(list)
         self._cfg: Optional[ControlFlowGraph] = None
+        # ids of the blocks reachable from / reaching a block, by block id; rebuilt with the maps, as the CFG may change between rounds
+        self._reachable_from: Dict[int, Set[int]] = dict()
+        self._reaching: Dict[int, Set[int]] = dict()
         # to collect aliased variables that should be propagated in a separate round after everything else
         # is propagated. For more details, see _is_aliased_postponed_for_propagation method.
         self._postponed_aliased: Set[Variable] = set()
@@ -127,6 +130,7 @@ class ExpressionPropagationBase(PipelineStage, ABC):
         self._blocks_map = defaultdict(set)
         self._aliased_definitions = defaultdict(list)
         self._relations = defaultdict(list)
+        self._reachable_from, self._reaching = dict(), dict()
         for basic_block in cfg.nodes:
             for index, instruction in enumerate(basic_block.instructions):
                 self._blocks_map[str(instruction)].add((basic_block, index))
@@ -405,7 +409,7 @@ class ExpressionPropagationBase(PipelineStage, ABC):
             raise RuntimeError(f"Same definition {definition} in multiple blocks")
         definition_block, definition_index = list(definition_block_info)[0]
         for target_block, target_index in self._blocks_map[str(target)]:
-            if target_block == definition_block:
+            if target_block is definition_block:
                 # then one of dangerous uses should lie between definition and target in the same block
                 for use in dangerous_uses:
                     if use in definition_block.instructions[definition_index:target_index]:
@@ -414,19 +418,49 @@ class ExpressionPropagationBase(PipelineStage, ABC):
                 for use in dangerous_uses:
                     for use_block, use_index in self._blocks_map[str(use)]:
                         # if dangerous use in the same block as target, its index should be less than target index
-                        if use_block == target_block:
+                        if use_block is target_block:
                             if use_index < target_index:
                                 return True
                         # if dangerous use in the same block as definition, its index should be greater than definition index
-                        elif use_block == definition_block:
+                        elif use_block is definition_block:
                             if use_index > definition_index:
                                 return True
                         else:
                             # if dangerous use block is different than target or definition block
                             # then it should lie at at least one path between definition and target blocks
-                            if self._cfg.has_path(definition_block, use_block) and self._cfg.has_path(use_block, target_block):
+                            if id(use_block) in self._blocks_reachable_from(definition_block) and id(use_block) in self._blocks_reaching(
+                                target_block
+                            ):
                                 return True
         return False
+
+    def _blocks_reachable_from(self, block: BasicBlock) -> Set[int]:
+        """Return the ids of all blocks reachable from the given block by a non-empty path, computed once per round."""
+        if (reachable := self._reachable_from.get(id(block))) is None:
+            reachable = self._reachable_from[id(block)] = self._collect_blocks(block, self._cfg.get_successors)
+        return reachable
+
+    def _blocks_reaching(self, block: BasicBlock) -> Set[int]:
+        """Return the ids of all blocks from which the given block is reachable by a non-empty path, computed once per round."""
+        if (reaching := self._reaching.get(id(block))) is None:
+            reaching = self._reaching[id(block)] = self._collect_blocks(block, self._cfg.get_predecessors)
+        return reaching
+
+    @staticmethod
+    def _collect_blocks(block: BasicBlock, neighbours) -> Set[int]:
+        """
+        Return the ids of all blocks reached from the given block by following neighbours at least once.
+
+        Blocks are identified by id, because BasicBlock.__eq__ compares the whole instruction lists.
+        """
+        collected: Set[int] = set()
+        todo = list(neighbours(block))
+        while todo:
+            current = todo.pop()
+            if id(current) not in collected:
+                collected.add(id(current))
+                todo.extend(neighbours(current))
+        return collected
 
     def _get_dangerous_uses_of_variable_address(self, var: Variable) -> Set[Instruction]:
         """
