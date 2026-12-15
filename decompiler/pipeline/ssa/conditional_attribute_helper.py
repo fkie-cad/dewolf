@@ -9,10 +9,9 @@ from enum import Enum
 from itertools import combinations, permutations, product
 from typing import DefaultDict, Dict, FrozenSet, Iterator, List, NamedTuple, Optional, Set, Tuple
 
-from decompiler.pipeline.ssa.value_interferencegraph import can_be_in_same_class
 from decompiler.structures.graphs.basicblock import BasicBlock
 from decompiler.structures.graphs.cfg import ControlFlowGraph
-from decompiler.structures.interferencegraph import InterferenceGraph
+from decompiler.structures.interferencegraph import InterferenceGraph, can_be_in_same_class
 from decompiler.structures.pseudo.expressions import Constant, Expression, FunctionSymbol, Variable
 from decompiler.structures.pseudo.instructions import Assignment, Phi
 from decompiler.structures.pseudo.operations import Call, Operation, OperationType, UnaryOperation

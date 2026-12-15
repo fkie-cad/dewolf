@@ -3,28 +3,78 @@
 from __future__ import annotations
 
 from itertools import combinations
-from typing import Iterable, List, Optional, Set, Tuple
+from typing import Dict, Hashable, Iterable, List, Optional, Set, Tuple
 
 from decompiler.pipeline.commons.livenessanalysis import LivenessAnalysis
 from decompiler.structures.graphs.cfg import BasicBlock, ControlFlowGraph
-from decompiler.structures.pseudo.expressions import Variable
+from decompiler.structures.pseudo.expressions import GlobalVariable, Variable
 from decompiler.structures.pseudo.instructions import Assignment, Instruction, Phi
 from decompiler.util.insertion_ordered_set import InsertionOrderedSet
 from networkx import Graph
 
 
+def same_class_key(variable: Variable) -> Hashable:
+    """
+    Returns a key of the variable such that two variables can be in the same class iff their keys are equal (see can_be_in_same_class):
+    global variables by aliasing and name, aliased variables by name, the other variables by type (non-aliased global variables by
+    name and type).
+    """
+    is_global = isinstance(variable, GlobalVariable)
+    is_aliased = variable.is_aliased
+    return is_global, is_aliased, variable.name if is_global or is_aliased else None, None if is_aliased else variable.type
+
+
+def can_be_in_same_class(variable_1: Variable, variable_2: Variable) -> bool:
+    """
+    Returns True if the two variables may be in the same class, False otherwise.
+
+    The criteria are:
+        - Global variables and normal variables do not get mixed.
+        - Global variables in one class have to have the same name.
+        - The variables either have to be all aliased or all non-aliased.
+        - If both variables are aliased they have to have the same name.
+        - If both variables are non-aliased they have to have the same type, because a variable of the decompiled code has one type.
+          Aliased variables with the same name are one memory location, so they belong to the same variable even if their types differ
+          (the types are less reliable than the location); their class gets one type (see VariableRenamer.class_type).
+
+    It compares the keys of same_class_key, so it is an equivalence relation.
+    """
+    return same_class_key(variable_1) == same_class_key(variable_2)
+
+
 class InterferenceGraph(Graph):
-    def __init__(self, cfg: ControlFlowGraph = None, function_parameters: Optional[List[Variable]] = None):
+    """
+    The interference graph of a control flow graph in SSA-form: two variables are adjacent if they are live at the same time.
+
+    With only_same_class, the graph only contains the interferences between variables that can get the same name, i.e., that can be in
+    the same class (can_be_in_same_class). Variables of different classes are never renamed to the same variable, so their interference
+    does not matter for out-of-SSA. Thus, a missing edge between two variables of different classes does NOT mean that they do not
+    interfere. This saves most edges of large functions, where many aliased variables are live at the same time.
+    """
+
+    def __init__(self, cfg: ControlFlowGraph = None, function_parameters: Optional[List[Variable]] = None, only_same_class: bool = False):
         """
         Initialize the Interference Graph given a control flow graph.
 
         :param cfg: The control flow graph whose interference graph we want to construct.
         :param function_parameters: The function parameters, whose entry copies (label 0) are live at function entry.
+        :param only_same_class: If set, only the interferences between variables that can be in the same class are added.
         """
         super().__init__()
+        self.only_same_class = only_same_class
         if not cfg:
             cfg = ControlFlowGraph()
         self._construct_interference_graph(cfg, function_parameters)
+
+    @property
+    def only_same_class(self) -> bool:
+        """Whether the graph only contains the interferences between variables that can be in the same class (see class docstring)."""
+        return self.graph.get("only_same_class", False)
+
+    @only_same_class.setter
+    def only_same_class(self, value: bool) -> None:
+        """Stored in the graph attributes, so that copy() keeps it."""
+        self.graph["only_same_class"] = value
 
     def are_interfering(self, *variables: Variable) -> bool:
         """Checks whether the given variables interfere."""
@@ -52,17 +102,26 @@ class InterferenceGraph(Graph):
         :return: Returns the subgraph of the interference graph that contains exactly the variables (vertices) that are contained in the
         set 'variable_group'.
         """
-        subgraph = InterferenceGraph()
+        subgraph = InterferenceGraph(only_same_class=self.only_same_class)
         subgraph.add_nodes_from((node for node in variable_group if node in self.nodes))
         subgraph.add_edges_from((node, neighbor) for node in subgraph for neighbor in self.neighbors(node) if neighbor in subgraph)
         return subgraph
+
+    def add_interferences(self, variable: Variable, variables: Iterable[Variable]) -> None:
+        """Adds an edge between the variable and each of the other variables (only of its class if only_same_class is set)."""
+        key = self._class_key(variable)
+        self.add_edges_from((variable, other) for other in variables if other is not variable and self._class_key(other) == key)
 
     def contract_independent_set(self, variables: List[Variable]) -> None:
         """
         Contract the given set of variables if they are an independent set to a node with the given name. Otherwise, we raise an error.
 
         :param variables: Set of variables we want to contract.
+
+        With only_same_class, the variables must be of one class, so that the neighbors of the contracted node stay in its class.
         """
+        if self.only_same_class and len({self._class_key(variable) for variable in variables}) > 1:
+            raise ValueError(f"The variables {variables} can not be in the same class, so they can not be contracted.")
         remaining_variable = variables[0]
         for variable in variables[1:]:
             if self.has_edge(variable, remaining_variable):
@@ -130,7 +189,31 @@ class InterferenceGraph(Graph):
             used_entry_copies.get(parameter.name, parameter.copy(ssa_label=0)) for parameter in function_parameters
         )
         self._create_interference(entry_copies)
-        self.add_edges_from((entry_copy, variable) for entry_copy in entry_copies for variable in live_at_entry if entry_copy != variable)
+        self.add_nodes_from(live_at_entry)
+        live_of_class = self._group_by_class(live_at_entry)
+        for entry_copy in entry_copies:
+            self.add_edges_from(
+                (entry_copy, variable) for variable in live_of_class.get(self._class_key(entry_copy), ()) if entry_copy != variable
+            )
+
+    def _class_key(self, variable: Variable) -> Hashable:
+        """
+        Returns the key of the class of the variable: only variables with the same key get an edge. Without only_same_class, all
+        variables have the same key.
+        """
+        return same_class_key(variable) if self.only_same_class else None
+
+    def _group_by_class(self, variables: Iterable[Variable]) -> Dict[Hashable, List[Variable]]:
+        """Returns the given variables grouped by the key of their class, keeping their order."""
+        groups: Dict[Hashable, List[Variable]] = dict()
+        class_key = self._class_key
+        for variable in variables:
+            groups.setdefault(class_key(variable), []).append(variable)
+        return groups
+
+    def _add_interference_edges(self, pairs: Iterable[Tuple[Variable, Variable]]) -> None:
+        """Adds the given pairs of interfering variables as edges. Subclasses may skip pairs that do not interfere for them."""
+        self.add_edges_from(pairs)
 
     def _create_interference(self, variables: InsertionOrderedSet[Variable]) -> None:
         """
@@ -141,8 +224,8 @@ class InterferenceGraph(Graph):
         for var in variables:
             self.add_node(var)
 
-        for first_variable, second_variable in combinations(variables, 2):
-            self.add_edge(first_variable, second_variable)
+        for variables_of_class in self._group_by_class(variables).values():
+            self._add_interference_edges(combinations(variables_of_class, 2))
 
     def _interference_graph_add_edges(self, new_variables: Set[Variable], current_variables: InsertionOrderedSet[Variable]) -> None:
         """
@@ -153,13 +236,20 @@ class InterferenceGraph(Graph):
         :param new_variables: The set of variables that we add to the set of live variables.
         :param current_variables: The set of variables that were live.
         """
-        for new_var in new_variables:
+        class_key = self._class_key
+        new_with_key = [(new_var, class_key(new_var)) for new_var in new_variables]
+        new_of_class: Dict[Hashable, List[Variable]] = dict()
+        for new_var, key in new_with_key:
+            new_of_class.setdefault(key, []).append(new_var)
+        current_of_class: Dict[Hashable, List[Variable]] = dict()
+        for current_var in current_variables:
+            if (key := class_key(current_var)) in new_of_class:
+                current_of_class.setdefault(key, []).append(current_var)
+        for new_var, key in new_with_key:
             self.add_node(new_var)
-            for current_var in current_variables:
-                self.add_edge(new_var, current_var)
-
-        for new_var, current_var in combinations(new_variables, 2):
-            self.add_edge(new_var, current_var)
+            self._add_interference_edges((new_var, current_var) for current_var in current_of_class.get(key, ()))
+        for new_of_one_class in new_of_class.values():
+            self._add_interference_edges(combinations(new_of_one_class, 2))
 
     def _update_interference_graph_live_set_regarding(
         self, instruction: Instruction, current_live_set: InsertionOrderedSet[Variable], same_value: Set[Variable] = frozenset()

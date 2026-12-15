@@ -113,7 +113,7 @@ class OutOfSsaTranslation(PipelineStage):
             - Remove the phi-functions by lifting them to their predecessor basic blocks or as an instruction in the same basic block.
             - Easy renaming of the variables and update the instructions accordingly.
         """
-        self.interference_graph = InterferenceGraph(self.task.graph, self.task.function_parameters)
+        self.interference_graph = InterferenceGraph(self.task.graph, self.task.function_parameters, only_same_class=True)
         PhiFunctionLifter(self.task.graph, self.interference_graph, self._phi_functions_of, move_copies_before_branch=True).lift()
         SimpleVariableRenamer(self.task, self.interference_graph).rename()
 
@@ -124,7 +124,7 @@ class OutOfSsaTranslation(PipelineStage):
             - Afterwards, we remove the Phi-functions by lifting them to their predecessor basic blocks. The program is not in SSA-form
               anymore, which is fine for sequentializing the copies of each edge, but not for moving copies before a branch.
         """
-        self.interference_graph = InterferenceGraph(self.task.graph, self.task.function_parameters)
+        self.interference_graph = InterferenceGraph(self.task.graph, self.task.function_parameters, only_same_class=True)
         MinimalVariableRenamer(self.task, self.interference_graph).rename()
         PhiFunctionCleaner(self._phi_functions_of).clean_up()
         PhiFunctionLifter(self.task.graph, self.interference_graph, self._phi_functions_of).lift()
@@ -135,7 +135,7 @@ class OutOfSsaTranslation(PipelineStage):
             - We first remove the Phi-functions by lifting them to their predecessor basic blocks.
             - Afterwards, we rename the variables using coloring. This is not optimal anymore, because the graph is not chordal anymore.
         """
-        self.interference_graph = InterferenceGraph(self.task.graph, self.task.function_parameters)
+        self.interference_graph = InterferenceGraph(self.task.graph, self.task.function_parameters, only_same_class=True)
         PhiFunctionLifter(self.task.graph, self.interference_graph, self._phi_functions_of, move_copies_before_branch=True).lift()
         MinimalVariableRenamer(self.task, self.interference_graph).rename()
 
@@ -157,7 +157,7 @@ class OutOfSsaTranslation(PipelineStage):
               given by the option conditional_weights (see ConditionalVariableRenamer).
         """
         phi_pairs = get_phi_pairs(self.task.graph)  # before the lifting removes the Phi-functions
-        self.interference_graph = InterferenceGraph(self.task.graph, self.task.function_parameters)
+        self.interference_graph = InterferenceGraph(self.task.graph, self.task.function_parameters, only_same_class=True)
         PhiFunctionLifter(self.task.graph, self.interference_graph, self._phi_functions_of, move_copies_before_branch=True).lift()
         ConditionalVariableRenamer(self.task, self.interference_graph, phi_pairs).rename()
 
