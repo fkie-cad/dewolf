@@ -23,7 +23,8 @@ class BinaryninjaLifter(ObserverLifter):
         self.unique_name_provider: UniqueNameProvider = UniqueNameProvider()
         # Resolves the C source-variable name for lifted variables from DWARF (if present);
         # inert unless dwarf_source_names is set, the binary has debug info and pyelftools is available.
-        path = bv.file.filename if bv is not None and dwarf_source_names else None
+        # original_filename: for a Binary Ninja database (.bndb) filename is the database, which has no DWARF for pyelftools
+        path = bv.file.original_filename if bv is not None and dwarf_source_names else None
         self.dwarf: DwarfVariableResolver = DwarfVariableResolver.for_path(path)
         # names register parameters at function entry from the DWARF parameter types; inert like self.dwarf
         self.parameter_source: SysVAbiParameterSource = SysVAbiParameterSource(self.dwarf, bv.start if bv is not None else None)

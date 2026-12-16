@@ -15,7 +15,8 @@ class CompilerIdiomsTagging:
 
     def __init__(self, binary_view: BinaryView):
         self._bv = binary_view
-        self._disassembly = SMDADisassembly(self._bv.file.filename)
+        # original_filename: for a Binary Ninja database (.bndb) filename is the database, which SMDA cannot disassemble
+        self._disassembly = SMDADisassembly(self._bv.file.original_filename)
         self._matcher = Matcher()
 
     def run(self, function: binaryninja.function.Function, options: Options):
