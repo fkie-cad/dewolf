@@ -2,7 +2,7 @@
 
 import itertools
 from collections import defaultdict
-from typing import Any, DefaultDict, Dict, Generator, Iterable, Iterator, List, NamedTuple, Optional, Set, Tuple, Union, cast
+from typing import Any, DefaultDict, Dict, Generator, Hashable, Iterable, Iterator, List, NamedTuple, Optional, Set, Tuple, Union, cast
 
 from decompiler.pipeline.commons.livenessanalysis import LivenessAnalysis
 from decompiler.pipeline.ssa.variable_renaming import VariableRenamer
@@ -14,6 +14,7 @@ from decompiler.structures.pseudo.expressions import Constant, GlobalVariable, T
 from decompiler.structures.pseudo.instructions import Assignment, GenericBranch, Instruction, Phi, Relation
 from decompiler.task import DecompilerTask
 from decompiler.util.insertion_ordered_set import InsertionOrderedSet
+from networkx import Graph, connected_components
 
 # Kinds of variables, a congruence class has the highest kind of its members. They restrict which classes may be merged.
 _KIND_GLOBAL = 1 << 4  # 16
@@ -309,6 +310,59 @@ class OriginMap:
             origin_blocks[:] = [block if origin_block is old_block else origin_block for origin_block in origin_blocks]
 
 
+class MergeGroupInterferenceGraph(InterferenceGraph):
+    """
+    The interference graph with only the edges that Sreedhar can query: the edges between variables of one merge group.
+
+    Sreedhar only checks the interference of the classes of two resources of one Phi function and of the classes of the destination
+    and the source of a copy. Classes are only merged along Phi functions, Relations, copies and global variables of one name. Thus, the
+    variables of two compared classes are always connected by these instructions, i.e., in the same merge group, and a missing edge
+    between two groups does NOT mean that their variables do not interfere. Without these edges, the graph of large functions, where many
+    aliased variables are live at the same time, is much smaller.
+    """
+
+    def __init__(self, cfg: ControlFlowGraph, function_parameters: List[Variable]):
+        self._group_of = self._merge_groups(cfg, function_parameters)
+        super().__init__(cfg, function_parameters)
+
+    def add_to_group_of(self, variable: Variable, other: Variable) -> None:
+        """Put the new variable (a copy of other) into the merge group of other."""
+        self._group_of[variable] = self._class_key(other)
+
+    def _class_key(self, variable: Variable) -> Hashable:
+        """The merge group of the variable: only variables of one group get an edge."""
+        return self._group_of.get(variable, variable)
+
+    @staticmethod
+    def _merge_groups(cfg: ControlFlowGraph, function_parameters: List[Variable]) -> Dict[Variable, int]:
+        """
+        Return the index of the merge group of each variable: the connected components of the variables, where the variables of a
+        Phi function, a Relation or a copy are connected, as are the global variables of one name. The entry copies of all function
+        parameters are connected too, so that they interfere with each other.
+        """
+        merges = Graph()
+        globals_by_name: Dict[str, Variable] = {}
+        parameter_names = {parameter.name for parameter in function_parameters}
+        entry_copies = [parameter.copy(ssa_label=0) for parameter in function_parameters]
+        for instruction in cfg.instructions:
+            variables = instruction.definitions + instruction.requirements
+            merges.add_nodes_from(variables)
+            if isinstance(instruction, (Phi, Relation)) or (
+                isinstance(instruction, Assignment)
+                and isinstance(instruction.destination, Variable)
+                and isinstance(instruction.value, Variable)
+            ):
+                merges.add_edges_from((variables[0], variable) for variable in variables[1:])
+            for variable in variables:
+                if isinstance(variable, GlobalVariable):
+                    merges.add_edge(globals_by_name.setdefault(variable.name, variable), variable)
+                if variable.name in parameter_names and variable.ssa_label == 0:
+                    entry_copies.append(variable)
+        merges.add_nodes_from(entry_copies)
+        merges.add_edges_from(zip(entry_copies, entry_copies[1:]))
+        return {variable: index for index, group in enumerate(connected_components(merges)) for variable in group}
+
+
 class Resource(NamedTuple):
     """A variable of a Phi function together with the block where it is used: the Phi block for its destination, else an origin block."""
 
@@ -345,7 +399,7 @@ class SreedharOutOfSSA:
         d) Relations, global and aliased variables and function parameters restrict which congruence classes may be merged
            (see the _KIND_* constants). A function parameter is the copy of its name with SSA-label 0, i.e., its value at function
            entry. The entry copies of all parameters, used or not, are in the interference graph and interfere with each other and
-           with all variables live at function entry.
+           with all variables live at function entry (of their merge group, see MergeGroupInterferenceGraph).
     """
 
     _PHI_COPY_NAME = "v_phi"
@@ -355,7 +409,7 @@ class SreedharOutOfSSA:
         self._task = task
         self._name_handler = NameHandler()
         self._cfg: ControlFlowGraph = cast(ControlFlowGraph, task.cfg)
-        self._interference_graph = InterferenceGraph(self._cfg, self._task.function_parameters)
+        self._interference_graph = MergeGroupInterferenceGraph(self._cfg, self._task.function_parameters)
         self._phi_to_orig_map: Dict[int, OriginMap] = {}
         self._block_to_phi: DefaultDict[BasicBlock, List[Phi]] = defaultdict(list)
         self._assignment_helpers: DefaultDict[BasicBlock, AssignmentHelper] = defaultdict(AssignmentHelper)
@@ -562,6 +616,7 @@ class SreedharOutOfSSA:
             tags=(Tag("sreedhar_var_tag", data="wild"),),
             provenance=original.provenance,
         )
+        self._interference_graph.add_to_group_of(copy_variable, original)
 
         return copy_variable
 
