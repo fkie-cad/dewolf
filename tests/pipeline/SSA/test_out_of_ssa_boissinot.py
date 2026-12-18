@@ -344,29 +344,26 @@ def test_loop_depth_nested_loops():
 
 
 def _copy_sharing_classes(second_use_after_b_dies):
-    """Returns the variable classes of a block with the copies b = a and c = a of the parameter a.
-    The relation z = a puts z into the class of a, and z is live while b and c are, so b and c cannot join the class of a.
-    Only the copy sharing pass can merge b and c.
+    """Returns the variable classes after only the copy sharing pass, for a block with the copies b = a and c = a of the parameter a.
+    Each variable starts in its own class, so the copies are not coalesced with a, and only the copy sharing pass can merge b and c.
     """
 
     def var(name):
         return Variable(name, Integer.int32_t(), ssa_label=0)
 
-    a, b, c, d, z = var("a"), var("b"), var("c"), var("d"), var("z")
-    if second_use_after_b_dies:  # b = a; d = b + 1; c = a; return c + d + z
+    a, b, c, d = var("a"), var("b"), var("c"), var("d")
+    if second_use_after_b_dies:  # b = a; d = b + 1; c = a; return c + d
         instructions = [
-            Relation(z, a),
             Assignment(b, a),
             Assignment(d, BinaryOperation(OperationType.plus, [b, Constant(1)])),
             Assignment(c, a),
-            Return([BinaryOperation(OperationType.plus, [BinaryOperation(OperationType.plus, [c, d]), z])]),
+            Return([BinaryOperation(OperationType.plus, [c, d])]),
         ]
-    else:  # b = a; c = a; return b + c + z
+    else:  # b = a; c = a; return b + c
         instructions = [
-            Relation(z, a),
             Assignment(b, a),
             Assignment(c, a),
-            Return([BinaryOperation(OperationType.plus, [BinaryOperation(OperationType.plus, [b, c]), z])]),
+            Return([BinaryOperation(OperationType.plus, [b, c])]),
         ]
     cfg = ControlFlowGraph()
     n0, n1 = BasicBlock(0, []), BasicBlock(1, instructions)  # the dominator tree of a single block is empty, the value classes need two
@@ -376,20 +373,21 @@ def _copy_sharing_classes(second_use_after_b_dies):
     boissinot = Boissinot(decompiler_task(cfg, "boissinot", [a]), defaultdict(list))
     boissinot._to_cssa()
     boissinot._build_interference_graph()
-    classes = boissinot._construct_variable_classes()
-    return {v.name: next(set(cls) for cls in classes if v in cls) for v in (a, b, c)}, var
+    classes = boissinot._get_classes_of_interference_graph()
+    boissinot._share_copies(classes, boissinot._get_basic_blocks_by_loop_depth())
+    return {v.name: set(classes[v]) for v in (a, b, c)}, var
 
 
 def test_copy_sharing_merges_copies_with_intersecting_live_ranges_inside_a_block():
-    """b = a; c = a; return b + c + z. b and c are live at the same time, but neither is live-out of a block, so the copy sharing pass must merge them."""
+    """b = a; c = a; return b + c. b and c are live at the same time, but neither is live-out of a block, so the copy sharing pass must merge them."""
     classes, var = _copy_sharing_classes(second_use_after_b_dies=False)
 
     assert classes["b"] == classes["c"] == {var("b"), var("c")}
-    assert classes["a"] == {var("a"), var("z")}
+    assert classes["a"] == {var("a")}
 
 
 def test_copy_sharing_keeps_copies_with_disjoint_live_ranges_apart():
-    """b = a; d = b + 1; c = a; return c + d + z. b is dead when c is defined, so the live ranges of b and c do not intersect."""
+    """b = a; d = b + 1; c = a; return c + d. b is dead when c is defined, so the live ranges of b and c do not intersect."""
     classes, var = _copy_sharing_classes(second_use_after_b_dies=True)
 
     assert classes["b"] == {var("b")}

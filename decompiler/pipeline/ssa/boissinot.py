@@ -11,7 +11,7 @@ from decompiler.pipeline.ssa.value_interferencegraph import ValueInterferenceGra
 from decompiler.pipeline.ssa.variable_renaming import VariableRenamer
 from decompiler.structures.graphs.branches import UnconditionalEdge
 from decompiler.structures.graphs.cfg import BasicBlock, ControlFlowGraph
-from decompiler.structures.interferencegraph import InterferenceGraph, can_be_in_same_class
+from decompiler.structures.interferencegraph import InterferenceGraph, can_be_in_same_class, same_class_key
 from decompiler.structures.pseudo.expressions import Constant, GlobalVariable, Variable
 from decompiler.structures.pseudo.instructions import Assignment, Phi, Relation
 from decompiler.task import DecompilerTask
@@ -285,8 +285,26 @@ class Boissinot:
         return group_of
 
     def _merge_groups(self, group_of: Dict[Variable, List[Variable]], variables: List[Variable]) -> None:
-        """Puts the variables and all variables in their groups into one new group."""
-        merged_variables = list(dict.fromkeys(member for variable in variables for member in group_of.get(variable, [variable])))
+        """
+        Puts the variables and all variables in their groups into one new group.
+
+        The variables of a Phi-function or a Relation must get the same name, so their groups are always merged:
+            - After the parallel copies (conventional SSA), the variables of a Phi-function are copies that only live between their copy
+              and the Phi-function, so they do not interfere.
+            - The operands of a Relation are the same memory location, i.e., versions of one aliased variable that do not interfere.
+        Both is checked here, so a violation raises an error instead of giving wrong code:
+            1. The variables must be able to be in the same class. Otherwise, the interference graph (only_same_class) does not contain
+               the edges between them. Since can_be_in_same_class is an equivalence relation and every group fulfills it, it suffices to
+               check the given variables.
+            2. The groups of the variables must not interfere.
+        """
+        if len({same_class_key(variable) for variable in variables}) > 1:
+            raise ValueError(f"The variables {variables} can not be in the same class, so they can not be merged.")
+        groups = list({id(group): group for group in (group_of.get(variable, [variable]) for variable in variables)}.values())
+        for group_1, group_2 in combinations(groups, 2):
+            if self._interference_graph.classes_interfere(group_1, group_2):
+                raise ValueError(f"The variables {variables} must get the same name, but their groups {group_1} and {group_2} interfere.")
+        merged_variables = list(dict.fromkeys(member for group in groups for member in group))
         for variable in merged_variables:
             group_of[variable] = merged_variables
 
