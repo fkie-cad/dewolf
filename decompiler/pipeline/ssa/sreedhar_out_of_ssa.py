@@ -319,6 +319,9 @@ class MergeGroupInterferenceGraph(InterferenceGraph):
     variables of two compared classes are always connected by these instructions, i.e., in the same merge group, and a missing edge
     between two groups does NOT mean that their variables do not interfere. Without these edges, the graph of large functions, where many
     aliased variables are live at the same time, is much smaller.
+
+    It overrides _class_key of InterferenceGraph to return the merge group, so the construction in InterferenceGraph.__init__ only adds
+    the edges between variables of one merge group. Thus, only_same_class has no effect here.
     """
 
     def __init__(self, cfg: ControlFlowGraph, function_parameters: List[Variable]):
@@ -339,6 +342,9 @@ class MergeGroupInterferenceGraph(InterferenceGraph):
         Return the index of the merge group of each variable: the connected components of the variables, where the variables of a
         Phi function, a Relation or a copy are connected, as are the global variables of one name. The entry copies of all function
         parameters are connected too, so that they interfere with each other.
+
+        Only the connected components matter, so the variables of an instruction are connected as a star and the entry copies as a
+        chain, instead of connecting every pair.
         """
         merges = Graph()
         globals_by_name: Dict[str, Variable] = {}
