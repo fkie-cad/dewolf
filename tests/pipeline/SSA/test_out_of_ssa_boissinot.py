@@ -207,7 +207,7 @@ def test_parallel_copy_destinations_interfere():
     boissinot._build_interference_graph()
 
     spaces = boissinot._parallel_spaces._block_spaces_of
-    latch_address = next(address for address in spaces if address not in (0, 1, 2))
+    latch_address = 1  # no edge is split, the copies of the back edge are at the end of block 1, before its branch
     graph = boissinot._interference_graph
     for address in (0, latch_address):
         destinations = [assignment.destination for assignment in spaces[address].end_of_block_assigns]
@@ -215,6 +215,33 @@ def test_parallel_copy_destinations_interfere():
     latch_destinations = [assignment.destination for assignment in spaces[latch_address].end_of_block_assigns]
     assert not graph.are_interfering(latch_destinations[0], var("x", 0))
     assert not graph.are_interfering(latch_destinations[1], var("y", 0))
+
+
+@pytest.mark.parametrize("parallel", [True, False])
+def test_parallel_copy_is_one_step(parallel):
+    """
+    The copies of a parallel copy read all sources before they write any destination: s#1 = 1; s#2 = 2; (d#1, d#2) = (s#1, s#2);
+    return d#1 + d#2. In the parallel copy, s#2 dies when d#1 is defined, so they do not interfere. One after the other, s#2 is still
+    live at the definition of d#1.
+    """
+
+    def var(name, label):
+        return Variable(name, Integer.int32_t(), ssa_label=label)
+
+    s1, s2, d1, d2 = var("s", 1), var("s", 2), var("d", 1), var("d", 2)
+    copies = [Assignment(d1, s1), Assignment(d2, s2)]
+    instructions = [Assignment(s1, Constant(1)), Assignment(s2, Constant(2)), *copies]
+    instructions.append(Return([BinaryOperation(OperationType.plus, [d1, d2])]))
+    cfg = ControlFlowGraph()
+    n0, n1 = BasicBlock(0, []), BasicBlock(1, instructions)  # the dominator tree of a single block is empty, the value classes need two
+    cfg.add_nodes_from([n0, n1])
+    cfg.add_edge(UnconditionalEdge(n0, n1))
+
+    graph = ValueInterferenceGraph(cfg, only_same_class=True, parallel_copies=[copies] if parallel else None)
+
+    assert graph.are_interfering(d1, d2)
+    assert not graph.are_interfering(d2, s1)
+    assert graph.are_interfering(d1, s2) is not parallel
 
 
 def test_unreachable_predecessor():
@@ -265,16 +292,16 @@ def test_unreachable_predecessor():
 
     OutOfSsaTranslation().run(decompiler_task(cfg, "boissinot", [var("a", 0)]))
 
-    latch = next(node for node in cfg.nodes if node not in (n0, n1, n2, n9))
-    assert latch.address == -1
+    # no edge is split: the copy of the back edge is in block 1, before its branch
+    assert set(cfg.nodes) == {n0, n1, n2, n9}
     assert n0.instructions == []
     assert n1.instructions == [
-        Assignment(var("var_0"), BinaryOperation(OperationType.plus, [var("a"), Constant(1)])),
-        Branch(Condition(OperationType.less, [var("var_0"), Constant(5)])),
+        Assignment(var("var_0"), var("a")),
+        Assignment(var("a"), BinaryOperation(OperationType.plus, [var("var_0"), Constant(1)])),
+        Branch(Condition(OperationType.less, [var("a"), Constant(5)])),
     ]
-    assert n2.instructions == [Return([var("a")])]
+    assert n2.instructions == [Return([var("var_0")])]
     assert n9.instructions == [Assignment(var("a"), Constant(5))]
-    assert latch.instructions == [Assignment(var("a"), var("var_0"))]
 
 
 def _loop_depths_of(cfg):
@@ -392,6 +419,54 @@ def test_copy_sharing_keeps_copies_with_disjoint_live_ranges_apart():
 
     assert classes["b"] == {var("b")}
     assert classes["c"] == {var("c")}
+
+
+def test_copy_sharing_removes_the_redundant_copy(monkeypatch):
+    """b = a; c = a; return b + c. Copy sharing gives b and c one name, so c = a is redundant and removed (Sec. III-B).
+    Normal coalescing is switched off, so that a does not take over b and c."""
+
+    def var(name, label=None):
+        return Variable(name, Integer.int32_t(), ssa_label=label)
+
+    a, b, c = var("a", 0), var("b", 0), var("c", 0)
+    cfg = ControlFlowGraph()
+    n0 = BasicBlock(0, [])
+    n1 = BasicBlock(1, [Assignment(b, a), Assignment(c, a), Return([BinaryOperation(OperationType.plus, [b, c])])])
+    cfg.add_nodes_from([n0, n1])
+    cfg.add_edge(UnconditionalEdge(n0, n1))
+    monkeypatch.setattr(Boissinot, "_merge_classes_of_copies", lambda self, variable_classes, basic_blocks: None)
+
+    Boissinot(decompiler_task(cfg, "boissinot", [a]), defaultdict(list)).perform()
+
+    assert n1.instructions == [
+        Assignment(var("var_0"), var("a")),
+        Return([BinaryOperation(OperationType.plus, [var("var_0"), var("var_0")])]),
+    ]
+
+
+def test_copy_sharing_needs_the_same_value():
+    """b = a#1; c = a#2 copy two different values. Even if b and c were in one class and b were live at c, c = a#2 is not redundant:
+    copy sharing groups the copies by the class of the copied variable, which may contain variables of different values."""
+
+    def var(name, label):
+        return Variable(name, Integer.int32_t(), ssa_label=label)
+
+    a1, a2, b, c = var("a", 1), var("a", 2), var("b", 0), var("c", 0)
+    copy_b, copy_c = Assignment(b, a1), Assignment(c, a2)
+    instructions = [Assignment(a1, Constant(1)), Assignment(a2, Constant(2)), copy_b, copy_c]
+    instructions.append(Return([BinaryOperation(OperationType.plus, [b, c])]))
+    cfg = ControlFlowGraph()
+    n0, n1 = BasicBlock(0, []), BasicBlock(1, instructions)  # the dominator tree of a single block is empty, the value classes need two
+    cfg.add_nodes_from([n0, n1])
+    cfg.add_edge(UnconditionalEdge(n0, n1))
+    boissinot = Boissinot(decompiler_task(cfg, "boissinot", []), defaultdict(list))
+    boissinot._to_cssa()
+    boissinot._build_interference_graph()
+    boissinot._copy_defining = {b: copy_b, c: copy_c}
+    one_class = [b, c]
+
+    assert not boissinot._share_copy(defaultdict(list, {b: one_class, c: one_class}), c, b, defaultdict(set, {c: {b}}))
+    assert boissinot._redundant_copies == {}
 
 
 def test_temporary_of_copy_cycle_avoids_used_names():

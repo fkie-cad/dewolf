@@ -46,7 +46,8 @@ class Boissinot:
         2. Build the value-based interference graph: two variables interfere if their live ranges intersect and they
            have different values (rule "Value" of the paper).
         3. Coalesce the copies by decreasing weight, then share copies of the same variable whose live ranges
-           intersect (copy sharing), and rename the variables per class.
+           intersect (copy sharing), and rename the variables per class. A copy whose destination already holds the copied value
+           after copy sharing is removed.
         4. Sequentialize the parallel copies.
 
     Differences to the paper:
@@ -76,6 +77,9 @@ class Boissinot:
         self._cfg_copy: ControlFlowGraph
         self._interference_graph: ValueInterferenceGraph
         self._variable_classes: List[List[Variable]]
+        # the copies made redundant by copy sharing, by id, since equal assignments at different places are different copies
+        self._redundant_copies: Dict[int, Assignment] = dict()
+        self._copy_defining: Dict[Variable, Assignment] = dict()
 
     def perform(self) -> None:
         """Translate the CFG of the task out of SSA form."""
@@ -84,8 +88,10 @@ class Boissinot:
         self._coalesce_and_rename()  # Step 3
 
         self._remove_nop_instr(self._cfg)
+        self._remove_redundant_copies(self._cfg)
 
         self._parallel_spaces.remove_nop_copies()
+        self._parallel_spaces.remove_copies(set(self._redundant_copies))
         self._parallel_spaces.sequentialize(self._cfg)  # Step 4
         self._parallel_spaces.insert_into_cfg(self._cfg)  # Step 4
         self._remove_phis(self._cfg)
@@ -93,7 +99,8 @@ class Boissinot:
     # Step 1: conventional SSA
 
     def _to_cssa(self) -> None:
-        """phi functions are lifted out of the CFG and replaced with copy instructions. If necessary, new basic blocks are being inserted."""
+        """phi functions are lifted out of the CFG and replaced with copy instructions. A new basic block is only inserted for Phi-arguments
+        from the function entry."""
         self._compute_label_count()
 
         for basic_block in self._phi_functions_of:
@@ -122,18 +129,16 @@ class Boissinot:
         """
         Returns the block that receives the copies for the Phi-arguments coming from the given predecessor.
 
-        This is the predecessor itself if it only has an unconditional edge to the basic block. Otherwise, a new block is inserted
-        on the edge. A predecessor of None stands for the function entry, the new block becomes the root.
+        As in the paper (Lemma 1), this is always the predecessor itself, no edge is split. If the predecessor ends with a branch, the
+        copies are inserted before it (see ParallelSpaces.insert_into_cfg). The interference graph is built after the insertion, so the
+        copies interfere with the variables the branch uses ("live-out plus u", Sec. II-A).
+        A predecessor of None stands for the function entry, a new block is inserted and becomes the root.
         """
-        edge = self._cfg.get_edge(predecessor, basic_block)  # type: ignore
-        if predecessor is not None and isinstance(edge, UnconditionalEdge):
+        if predecessor is not None:
             return predecessor
 
         new_block = self._insert_basic_block_before(basic_block)
-        if predecessor:
-            self._cfg.substitute_edge(edge, edge.copy(sink=new_block))  # type: ignore
-        else:
-            self._cfg.root = new_block
+        self._cfg.root = new_block
         return new_block
 
     def _insert_basic_block_before(self, basic_block: BasicBlock) -> BasicBlock:
@@ -208,7 +213,12 @@ class Boissinot:
         # insert the potentially needed copy instructions form the parallel space into the cfg
         self._parallel_spaces.insert_into_cfg(self._cfg_copy)
         with self._phi_origins_in_clone():
-            self._interference_graph = ValueInterferenceGraph(self._cfg_copy, self._task.function_parameters, only_same_class=True)
+            self._interference_graph = ValueInterferenceGraph(
+                self._cfg_copy,
+                self._task.function_parameters,
+                only_same_class=True,
+                parallel_copies=self._parallel_spaces.parallel_copies(),
+            )
 
     def _clone_cfg(self) -> ControlFlowGraph:
         """
@@ -349,12 +359,13 @@ class Boissinot:
         Check remaining copies for the special criterion of Boissinot et al.
 
         Given two assignments of the form x = y and z = y, if their live ranges intersect, they can be in the same class
-        (copy sharing, Sec. III-B).
+        (copy sharing, Sec. III-B). Then the later copy is redundant: its destination is live at it and already holds the value of y.
         """
         with self._phi_origins_in_clone():
             liveness = LivenessAnalysis(self._cfg_copy)
 
         copies_of = self._group_copy_destinations_by_source_class(variable_classes, basic_blocks)
+        self._copy_defining = {copy.destination: copy for copy in self._get_copy_assignments(basic_blocks)}
         live_after_definition = self._live_after_definitions(
             liveness, {variable for destinations in copies_of.values() if len(destinations) > 1 for variable in destinations}
         )
@@ -384,20 +395,33 @@ class Boissinot:
         variable_2: Variable,
         live_after_definition: Dict[Variable, Set[Variable]],
     ) -> bool:
-        """Merge the classes of the two variables, if they are copies of the same variable, their live ranges intersect and their classes
-        do not interfere. Returns True if the classes were merged."""
+        """
+        Merge the classes of the two variables, if they are copies of the same variable, their live ranges intersect and their classes
+        do not interfere. Returns True if the classes were merged.
+
+        If the two variables are then in the same class (case 1 and 2 of the paper), the copy of the one defined while the other is live
+        is redundant, as both have the same value. The copied variables are only in the same class, so the values are compared
+        explicitly (V(c) = V(a) in the paper).
+        """
         class_1 = variable_classes[variable_1]
         class_2 = variable_classes[variable_2]
-        if class_1 is class_2 or not self._can_be_merged(class_1, class_2):
+        if not self._can_be_merged(class_1, class_2) or not self._interference_graph.have_same_value(variable_1, variable_2):
             return False
         # Under strict SSA the live ranges intersect iff one variable is live right after the definition of the other
-        if variable_2 not in live_after_definition[variable_1] and variable_1 not in live_after_definition[variable_2]:
+        if variable_2 in live_after_definition[variable_1]:
+            redundant = variable_1
+        elif variable_1 in live_after_definition[variable_2]:
+            redundant = variable_2
+        else:
             return False
-        if self._interference_graph.classes_interfere(class_1, class_2):
-            return False
-
-        self._merge_classes(variable_classes, class_1, class_2)
-        return True
+        merged = class_1 is not class_2
+        if merged:
+            if self._interference_graph.classes_interfere(class_1, class_2):
+                return False
+            self._merge_classes(variable_classes, class_1, class_2)
+        copy = self._copy_defining[redundant]
+        self._redundant_copies[id(copy)] = copy
+        return merged
 
     def _get_copy_assignments(self, basic_blocks: List[BasicBlock]) -> Iterator[Assignment]:
         """Yields all assignments between two variables in the given basic blocks."""
@@ -425,18 +449,22 @@ class Boissinot:
             variable_classes[variable] = merged_class
 
     def _live_after_definitions(self, liveness: LivenessAnalysis, variables: Set[Variable]) -> Dict[Variable, Set[Variable]]:
-        """Returns for each of the given variables the set of variables that are live directly after its definition."""
+        """
+        Returns for each of the given variables the set of variables that are live directly after its definition.
+
+        The steps are the same as for the interference graph, so a parallel copy is one step: its sources are not live after it,
+        unless they are used later. The given variables are copy destinations, so the Phi-functions are skipped.
+        """
         live_after: Dict[Variable, Set[Variable]] = {}
         for basic_block in self._cfg_copy:
             live = set(liveness.live_out_of(basic_block))
-            for instruction in reversed(basic_block.instructions):
-                for definition in instruction.definitions:
+            non_phi_instructions = [instruction for instruction in basic_block.instructions if not isinstance(instruction, Phi)]
+            for step in reversed(self._interference_graph.liveness_steps(non_phi_instructions)):
+                for definition in step.definitions:
                     if definition in variables:
                         live_after[definition] = set(live)
-                # the definitions of the phi-functions are at the block entry, their arguments are used in the predecessors
-                if not isinstance(instruction, Phi):
-                    live.difference_update(instruction.definitions)
-                    live.update(instruction.requirements)
+                live.difference_update(step.definitions)
+                live.update(step.requirements)
         return defaultdict(set, live_after)
 
     def _get_basic_blocks_by_loop_depth(self) -> List[BasicBlock]:
@@ -478,6 +506,13 @@ class Boissinot:
         """Remove all Phi-functions from the CFG."""
         for basic_block in cfg:
             basic_block.instructions = [instruction for instruction in basic_block.instructions if not isinstance(instruction, Phi)]
+
+    def _remove_redundant_copies(self, cfg: ControlFlowGraph) -> None:
+        """Remove the copies that copy sharing made redundant from the CFG (the ones in the parallel spaces are removed there)."""
+        for basic_block in cfg:
+            basic_block.instructions = [
+                instruction for instruction in basic_block.instructions if id(instruction) not in self._redundant_copies
+            ]
 
     def _remove_nop_instr(self, cfg: ControlFlowGraph) -> None:
         """Remove all instructions of the form x = x and all relations as they have been considered already and are not needed anymore."""

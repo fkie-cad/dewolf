@@ -646,7 +646,7 @@
             },
             {
                 "dest": "binaryninja.use_debug_info",
-                "default": true,
+                "default": false,
                 "title": "Use debug information",
                 "type": "boolean",
                 "description": "Import debug information embedded in the binary (e.g. DWARF) when loading it from the command line (sets analysis.debugInfo.internal).",
@@ -656,7 +656,7 @@
             },
             {
                 "dest": "binaryninja.dwarf_source_names",
-                "default": false,
+                "default": true,
                 "title": "Read DWARF source names",
                 "type": "boolean",
                 "description": "Read the DWARF of the binary with pyelftools and record the source variable of each variable (Variable.provenance). Metadata only, never changes the output; used for evaluation.",

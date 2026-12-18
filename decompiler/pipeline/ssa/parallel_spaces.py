@@ -7,7 +7,7 @@ from typing import DefaultDict, Dict, List, Mapping, Optional, Set
 from decompiler.structures.graphs.basicblock import BasicBlock
 from decompiler.structures.graphs.cfg import ControlFlowGraph
 from decompiler.structures.pseudo.expressions import Variable
-from decompiler.structures.pseudo.instructions import Assignment, Phi
+from decompiler.structures.pseudo.instructions import Assignment, GenericBranch, Phi
 
 COPY_SUFFIX = "__copy__"
 
@@ -43,16 +43,35 @@ class ParallelSpaces:
         self._block_spaces_of[basic_block_address].end_of_block_assigns.append(assignment)
 
     def insert_into_cfg(self, cfg: ControlFlowGraph) -> None:
-        """Insert the assignments from the parallel spaces into the CFG."""
+        """Insert the assignments from the parallel spaces into the CFG. The copies at the end of a block are inserted before its branch,
+        so that they are executed before the block is left."""
         for basic_block in cfg:
             phi_count = self._phi_count_of[basic_block.address]
             block_spaces = self._block_spaces_of[basic_block.address]
 
-            basic_block.instructions = (
-                basic_block.instructions[:phi_count] + block_spaces.after_phi_assigns + basic_block.instructions[phi_count:]
-            )
+            instructions = basic_block.instructions[:phi_count] + block_spaces.after_phi_assigns + basic_block.instructions[phi_count:]
+            if instructions and isinstance(instructions[-1], GenericBranch):
+                instructions = instructions[:-1] + block_spaces.end_of_block_assigns + instructions[-1:]
+            else:
+                instructions = instructions + block_spaces.end_of_block_assigns
+            basic_block.instructions = instructions
 
-            basic_block.instructions.extend(block_spaces.end_of_block_assigns)
+    def parallel_copies(self) -> List[List[Assignment]]:
+        """Returns the non-empty parallel copies of all blocks, each as the list of its assignments."""
+        return [
+            assignments
+            for block_spaces in self._block_spaces_of.values()
+            for assignments in (block_spaces.after_phi_assigns, block_spaces.end_of_block_assigns)
+            if assignments
+        ]
+
+    def remove_copies(self, copy_ids: Set[int]) -> None:
+        """Remove the assignments with the given ids from the parallel spaces."""
+        for block_spaces in self._block_spaces_of.values():
+            block_spaces.after_phi_assigns = [assignment for assignment in block_spaces.after_phi_assigns if id(assignment) not in copy_ids]
+            block_spaces.end_of_block_assigns = [
+                assignment for assignment in block_spaces.end_of_block_assigns if id(assignment) not in copy_ids
+            ]
 
     def remove_nop_copies(self) -> None:
         """Remove all assignments of the form x = x from the parallel spaces."""

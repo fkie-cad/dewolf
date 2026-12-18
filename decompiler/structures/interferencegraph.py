@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from itertools import combinations
-from typing import Dict, Hashable, Iterable, List, Optional, Set, Tuple
+from typing import Dict, Hashable, Iterable, List, Optional, Set, Tuple, Union
 
 from decompiler.pipeline.commons.livenessanalysis import LivenessAnalysis
 from decompiler.structures.graphs.cfg import BasicBlock, ControlFlowGraph
@@ -40,6 +41,14 @@ def can_be_in_same_class(variable_1: Variable, variable_2: Variable) -> bool:
     It compares the keys of same_class_key, so it is an equivalence relation.
     """
     return same_class_key(variable_1) == same_class_key(variable_2)
+
+
+@dataclass
+class ParallelCopy:
+    """The copies of one parallel copy as one step: all sources are read before any destination is written."""
+
+    requirements: List[Variable]
+    definitions: List[Variable]
 
 
 class InterferenceGraph(Graph):
@@ -149,6 +158,11 @@ class InterferenceGraph(Graph):
             )
         return current_live_set
 
+    def liveness_steps(self, instructions: List[Instruction]) -> List[Union[Instruction, ParallelCopy]]:
+        """Returns the steps of the backward walk through the given instructions, in program order. A step reads its requirements and
+        writes its definitions at the same time. By default, each instruction is one step."""
+        return list(instructions)
+
     def _construct_interference_graph(self, cfg: ControlFlowGraph, function_parameters: Optional[List[Variable]] = None) -> None:
         """
         Constructs the interference graph of a given control flow graph.
@@ -164,7 +178,7 @@ class InterferenceGraph(Graph):
             self._create_interference(liveness_analysis.live_out_of(basicblock))
             current_live_set = liveness_analysis.live_out_of(basicblock)
             non_phi_instructions = [i for i in basicblock.instructions if not isinstance(i, Phi)]
-            for instruction in reversed(non_phi_instructions):
+            for instruction in reversed(self.liveness_steps(non_phi_instructions)):
                 current_live_set = self._update_interference_graph_live_set_regarding(instruction, current_live_set)
             # The variables of current_live_set pairwise interfere. LiveIn is contained in it, so its variables pairwise interfere as well.
             # To be safe, we add the interferences of the live-in variables that are not in it.
