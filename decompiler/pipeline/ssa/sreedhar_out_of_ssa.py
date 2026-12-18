@@ -2,6 +2,7 @@
 
 import itertools
 from collections import defaultdict
+from dataclasses import dataclass, field
 from typing import Any, DefaultDict, Dict, Generator, Iterable, Iterator, List, NamedTuple, Optional, Set, Tuple, Union, cast
 
 from decompiler.pipeline.commons.livenessanalysis import LivenessAnalysis
@@ -309,6 +310,116 @@ class OriginMap:
             origin_blocks[:] = [block if origin_block is old_block else origin_block for origin_block in origin_blocks]
 
 
+@dataclass
+class MergeGroups:
+    """
+    Groups of variables that can be merged. Each group has a root variable: root_of maps each variable to the root of its group and
+    members_of maps each root to the variables of its group.
+    """
+
+    root_of: Dict[Variable, Variable] = field(default_factory=dict)
+    members_of: Dict[Variable, List[Variable]] = field(default_factory=dict)
+
+    def add(self, variable: Variable) -> None:
+        """Add the variable as its own group, if it is in no group yet."""
+        if variable not in self.root_of:
+            self.root_of[variable] = variable
+            self.members_of[variable] = [variable]
+
+    def merge(self, variables: Iterable[Variable]) -> None:
+        """
+        Merge the groups of the variables into one group. The largest group takes the members of the others, so each variable changes
+        its group only a few times.
+        """
+        for variable in variables:
+            self.add(variable)
+        roots = InsertionOrderedSet(self.root_of[variable] for variable in variables)
+        if len(roots) < 2:
+            return
+        largest_root = max(roots, key=lambda root: len(self.members_of[root]))
+        for root in roots:
+            if root == largest_root:
+                continue
+            for member in self.members_of[root]:
+                self.root_of[member] = largest_root
+            self.members_of[largest_root].extend(self.members_of.pop(root))
+
+    def numbers(self) -> Dict[Variable, int]:
+        """Return for each variable the number of its group, after all merges."""
+        return {variable: number for number, members in enumerate(self.members_of.values()) for variable in members}
+
+
+class MergeGroupInterferenceGraph(InterferenceGraph):
+    """
+    The interference graph with only the edges that Sreedhar can query: The edges between variables of one merge group.
+
+    Sreedhar only checks the interference of between variables of one Phi function, a copy assignment and a Relation.
+    Thus, classes are only merged along Phi functions, Relations, copies and global variables of one name.
+    A missing edge between two groups does NOT mean that their variables do not interfere.
+    Without these edges, the graph of large functions, where many aliased variables are live at the same time, is much smaller.
+
+    It overrides _class_key of InterferenceGraph to return the merge group, so the construction in InterferenceGraph.__init__ only adds
+    the edges between variables of one merge group. Thus, only_same_class has no effect here.
+    """
+
+    def __init__(self, cfg: ControlFlowGraph, function_parameters: List[Variable]):
+        self._group_of: Dict[Variable, int] = self._merge_groups(cfg, function_parameters).numbers()
+        super().__init__(cfg, function_parameters)
+
+    def add_to_group_of(self, variable: Variable, other: Variable) -> None:
+        """Put the new variable (a copy of other) into the merge group of other."""
+        self._group_of[variable] = self._group_of[other]
+
+    def in_one_merge_group(self, variables: Iterable[Variable]) -> bool:
+        """Check whether all variables are in one merge group, i.e., whether the graph contains all edges between them."""
+        return len({self._class_key(variable) for variable in variables}) <= 1
+
+    def _class_key(self, variable: Variable) -> int:
+        """
+        The number of the merge group of the variable: only variables of one group get an edge. The numbers do not change after
+        _merge_groups.
+
+        Every variable of the cfg and every entry copy of a function parameter gets a group in _merge_groups, every copy inserted later
+        gets one in add_to_group_of. A variable without a group would have no edges, i.e., it would wrongly interfere with nothing.
+        """
+        if (group := self._group_of.get(variable)) is None:
+            raise ValueError(f"The variable {variable} has no merge group, so the interference graph does not know its interferences.")
+        return group
+
+    @staticmethod
+    def _merge_groups(cfg: ControlFlowGraph, function_parameters: List[Variable]) -> MergeGroups:
+        """
+        Return the merge groups of the variables. These variables are in one merge group:
+            - the variables of a Phi function, a Relation or a copy,
+            - the global variables of one name,
+            - the entry copies of all function parameters, so that they interfere with each other. These are the copies of the parameters
+              with SSA-label 0 and the variables of the cfg with a parameter name and SSA-label 0, which may differ in type or aliasing.
+        """
+        groups = MergeGroups()
+        globals_of_name: DefaultDict[str, List[Variable]] = defaultdict(list)
+        parameter_names = {parameter.name for parameter in function_parameters}
+        entry_copies = [parameter.copy(ssa_label=0) for parameter in function_parameters]
+        for instruction in cfg.instructions:
+            variables = instruction.definitions + instruction.requirements
+            for variable in variables:
+                groups.add(variable)
+                if isinstance(variable, GlobalVariable):
+                    globals_of_name[variable.name].append(variable)
+                if variable.name in parameter_names and variable.ssa_label == 0:
+                    entry_copies.append(variable)
+            if isinstance(instruction, (Phi, Relation)) or (
+                isinstance(instruction, Assignment)
+                and isinstance(instruction.destination, Variable)
+                and isinstance(instruction.value, Variable)
+            ):
+                groups.merge(variables)
+
+        for same_name_globals in globals_of_name.values():
+            groups.merge(same_name_globals)
+        groups.merge(entry_copies)
+        return groups
+
+
 class Resource(NamedTuple):
     """A variable of a Phi function together with the block where it is used: the Phi block for its destination, else an origin block."""
 
@@ -345,7 +456,7 @@ class SreedharOutOfSSA:
         d) Relations, global and aliased variables and function parameters restrict which congruence classes may be merged
            (see the _KIND_* constants). A function parameter is the copy of its name with SSA-label 0, i.e., its value at function
            entry. The entry copies of all parameters, used or not, are in the interference graph and interfere with each other and
-           with all variables live at function entry.
+           with all variables live at function entry (of their merge group, see MergeGroupInterferenceGraph).
     """
 
     _PHI_COPY_NAME = "v_phi"
@@ -355,7 +466,7 @@ class SreedharOutOfSSA:
         self._task = task
         self._name_handler = NameHandler()
         self._cfg: ControlFlowGraph = cast(ControlFlowGraph, task.cfg)
-        self._interference_graph = InterferenceGraph(self._cfg, self._task.function_parameters)
+        self._interference_graph = MergeGroupInterferenceGraph(self._cfg, self._task.function_parameters)
         self._phi_to_orig_map: Dict[int, OriginMap] = {}
         self._block_to_phi: DefaultDict[BasicBlock, List[Phi]] = defaultdict(list)
         self._assignment_helpers: DefaultDict[BasicBlock, AssignmentHelper] = defaultdict(AssignmentHelper)
@@ -487,6 +598,13 @@ class SreedharOutOfSSA:
         if not self._can_merge_classes(first_class, second_class):
             return True
 
+        # The graph only contains the edges within a merge group (see MergeGroupInterferenceGraph), so a missing edge between two groups
+        # would wrongly mean that the classes do not interfere.
+        if not self._interference_graph.in_one_merge_group(itertools.chain(first_class, second_class)):
+            raise ValueError(
+                f"The classes {first_class} and {second_class} are in different merge groups, so their interference is unknown."
+            )
+
         if len(first_class) > len(second_class):
             first_class, second_class = second_class, first_class
         for variable in first_class:
@@ -562,6 +680,7 @@ class SreedharOutOfSSA:
             tags=(Tag("sreedhar_var_tag", data="wild"),),
             provenance=original.provenance,
         )
+        self._interference_graph.add_to_group_of(copy_variable, original)
 
         return copy_variable
 
