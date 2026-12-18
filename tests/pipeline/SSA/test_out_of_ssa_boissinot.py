@@ -244,6 +244,60 @@ def test_parallel_copy_is_one_step(parallel):
     assert graph.are_interfering(d1, s2) is not parallel
 
 
+def _parameter(name: str) -> Variable:
+    return Variable(name, Integer.int32_t(), ssa_label=0)
+
+
+def _global_phi_cfg():
+    """The CFG of test_copy_of_global_phi_is_not_inserted_before_a_branch and its blocks 0 to 4."""
+
+    def glob(label):
+        return GlobalVariable("g", Integer.int32_t(), Constant(0), ssa_label=label)
+
+    cfg = ControlFlowGraph()
+    n0 = BasicBlock(0, [Assignment(glob(1), _parameter("q")), Branch(Condition(OperationType.less, [_parameter("p"), Constant(3)]))])
+    n1 = BasicBlock(1, [])
+    n2 = BasicBlock(2, [Branch(Condition(OperationType.less, [_parameter("p"), Constant(5)]))])
+    phi = Phi(glob(2), [glob(1), Constant(7)])
+    n3 = BasicBlock(3, [phi, Return([glob(2)])])
+    n4 = BasicBlock(4, [Return([glob(1)])])
+    phi._origin_block = {n1: glob(1), n2: Constant(7)}
+    cfg.add_nodes_from([n0, n1, n2, n3, n4])
+    cfg.add_edges_from([TrueCase(n0, n1), FalseCase(n0, n2), UnconditionalEdge(n1, n3), TrueCase(n2, n3), FalseCase(n2, n4)])
+    return cfg, (n0, n1, n2, n3, n4)
+
+
+def test_copy_of_global_phi_is_not_inserted_before_a_branch():
+    """
+    All classes of a global variable get its name, so the copy g = 7 must not be executed on the edge to block 4, where g#1 is returned.
+    +---------------------+
+    |         0.          |
+    | g#1 = q#0           |
+    | if(p#0 < 0x3)       |
+    +---------------------+
+      | true         | false
+      v              v
+    +--------+     +---------------+  false  +-------------+
+    |   1.   |     |      2.       | ------> |     4.      |
+    +--------+     | if(p#0 < 0x5) |         | return g#1  |
+      |            +---------------+         +-------------+
+      v              | true
+    +-------------------------+
+    |           3.            |
+    | g#2 = ϕ(g#1,0x7)        |
+    | return g#2              |
+    +-------------------------+
+    """
+
+    cfg, (n0, n1, n2, n3, n4) = _global_phi_cfg()
+    OutOfSsaTranslation().run(decompiler_task(cfg, "boissinot", [_parameter("p"), _parameter("q")]))
+
+    assert n2.instructions == [Branch(Condition(OperationType.less, [Variable("p", Integer.int32_t()), Constant(5)]))]
+    (new_block,) = [node for node in cfg.nodes if node not in (n0, n1, n2, n3, n4)]
+    assert [str(instruction) for instruction in new_block.instructions] == ["g = 0x7"]
+    assert set(cfg.get_successors(n2)) == {new_block, n4}
+
+
 def test_unreachable_predecessor():
     """A phi argument that comes from a block unreachable from the root must not break the search for back edges.
     +------------------+

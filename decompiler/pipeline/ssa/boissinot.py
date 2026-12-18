@@ -129,17 +129,29 @@ class Boissinot:
         """
         Returns the block that receives the copies for the Phi-arguments coming from the given predecessor.
 
-        As in the paper (Lemma 1), this is always the predecessor itself, no edge is split. If the predecessor ends with a branch, the
+        As in the paper (Lemma 1), this is the predecessor itself, no edge is split. If the predecessor ends with a branch, the
         copies are inserted before it (see ParallelSpaces.insert_into_cfg). The interference graph is built after the insertion, so the
         copies interfere with the variables the branch uses ("live-out plus u", Sec. II-A).
+
+        Exception: if a Phi-function of the basic block defines a global variable and the edge is not unconditional, a new block is
+        inserted on the edge. All classes of a global variable get its name (like pinned variables, Sec. III-D), so two interfering classes
+        are one variable in the decompiled code. A copy to the global before the branch would overwrite its value on the other edges.
         A predecessor of None stands for the function entry, a new block is inserted and becomes the root.
         """
-        if predecessor is not None:
+        edge = self._cfg.get_edge(predecessor, basic_block) if predecessor is not None else None
+        if predecessor is not None and (isinstance(edge, UnconditionalEdge) or not self._defines_global_variable(basic_block)):
             return predecessor
 
         new_block = self._insert_basic_block_before(basic_block)
-        self._cfg.root = new_block
+        if predecessor is not None:
+            self._cfg.substitute_edge(edge, edge.copy(sink=new_block))  # type: ignore
+        else:
+            self._cfg.root = new_block
         return new_block
+
+    def _defines_global_variable(self, basic_block: BasicBlock) -> bool:
+        """Returns True if a Phi-function of the basic block defines a global variable."""
+        return any(isinstance(phi.destination, GlobalVariable) for phi in self._phi_functions_of[basic_block])
 
     def _insert_basic_block_before(self, basic_block: BasicBlock) -> BasicBlock:
         """creates a new basic block and inserts it before the given basic block in the CFG. Returns the new basic block."""
